@@ -1,3 +1,7 @@
+---
+description: Run inference with trained AutoTimm SemanticSegmentor models, overlay pixel masks, and export segmentation predictions.
+---
+
 # Semantic Segmentation Inference
 
 This guide covers how to perform inference with trained semantic segmentation models, including visualization, export, and batch processing.

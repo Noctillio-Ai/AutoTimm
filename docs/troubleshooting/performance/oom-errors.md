@@ -1,3 +1,7 @@
+---
+description: Fix CUDA Out of Memory (OOM) errors in AutoTimm with batch size tuning, gradient accumulation, mixed precision, and smaller backbones.
+---
+
 # OOM Errors
 
 Out of Memory (OOM) errors occur when GPU memory is exhausted.

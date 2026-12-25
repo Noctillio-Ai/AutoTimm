@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm image classification examples covering CIFAR-10, custom folders, multi-label CSVs, and ViT fine-tuning.
+---
+
 # Classification Examples
 
 This page demonstrates image classification tasks using AutoTimm.

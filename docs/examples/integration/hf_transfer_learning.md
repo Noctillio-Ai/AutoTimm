@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples for transfer learning, fine-tuning, and layer freezing with pretrained HuggingFace Hub vision backbones.
+---
+
 # Advanced Transfer Learning with HuggingFace Hub Models
 
 Master transfer learning strategies for optimal performance with pretrained models from HuggingFace Hub.

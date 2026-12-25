@@ -1,3 +1,7 @@
+---
+description: Use Hugging Face Transformers vision models (ViT, DeiT, BEiT, Swin) alongside AutoTimm data modules and AutoTrainer.
+---
+
 # HuggingFace Transformers Integration
 
 AutoTimm can work alongside HuggingFace Transformers vision models (ViT, DeiT, BEiT, Swin, etc.) with PyTorch Lightning. This guide shows you how to use these models directly without Auto classes for full control and compatibility.

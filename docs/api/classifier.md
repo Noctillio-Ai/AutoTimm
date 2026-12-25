@@ -1,3 +1,7 @@
+---
+description: 'API reference for AutoTimm ImageClassifier: configure timm backbones, losses, optimizers, and metrics for image classification.'
+---
+
 # ImageClassifier
 
 End-to-end image classifier backed by a timm backbone.

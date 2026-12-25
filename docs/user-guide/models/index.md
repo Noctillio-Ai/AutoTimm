@@ -1,3 +1,7 @@
+---
+description: 'Overview of AutoTimm computer vision models: ImageClassifier, ObjectDetector, YOLOXDetector, SemanticSegmentor, and InstanceSegmentor.'
+---
+
 # Models
 
 AutoTimm provides specialized model architectures for different computer vision tasks. Choose the model that best fits your use case.

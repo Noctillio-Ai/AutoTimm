@@ -1,3 +1,7 @@
+---
+description: Troubleshoot AutoTimm experiment logging issues with TensorBoard, MLflow, Weights & Biases, and CSV loggers.
+---
+
 # Logger Integration Issues
 
 Problems with TensorBoard, WandB, and other logging backends.

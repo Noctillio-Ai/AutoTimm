@@ -1,3 +1,7 @@
+---
+description: 'API reference for AutoTimm DetectionDataModule: load COCO and CSV object detection datasets with bounding box augmentations.'
+---
+
 # DetectionDataModule
 
 Lightning data module for object detection datasets in COCO format.

@@ -1,3 +1,7 @@
+---
+description: API reference for AutoTimm CSV data loading classes supporting classification, multi-label, object detection, and segmentation datasets.
+---
+
 # CSV Data Loading API
 
 Complete API reference for CSV-based data loading across all tasks.

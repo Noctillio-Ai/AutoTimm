@@ -2,9 +2,9 @@
 
 [project]
 site_name = "AutoTimm"
-site_description = "AutoTimm - Automatic PyTorch Image Models for Computer Vision. Build, train, and deploy state-of-the-art models for image classification, object detection, and segmentation with minimal code."
+site_description = "AutoTimm is an automated deep learning library for computer vision. Train classification, object detection, and segmentation models with 1000+ timm backbones."
 site_author = "Krishnatheja Vanka"
-site_url = "https://noctillio-ai.github.io/AutoTimm"
+site_url = "https://noctillio-ai.github.io/AutoTimm/"
 repo_name = "Noctillio-Ai/AutoTimm"
 repo_url = "https://github.com/Noctillio-Ai/AutoTimm"
 copyright = "Copyright &copy; 2026 <a href=\"https://github.com/theja-vanka\" target=\"_blank\">Krishnatheja Vanka</a>. Built with <span class=\"heart-icon\">♥</span>"
@@ -64,6 +64,7 @@ nav = [
         ]},
         { "Deployment" = [
             { "Production Deployment" = "user-guide/deployment/deployment.md" },
+            { "ONNX Export" = "user-guide/deployment/onnx-export.md" },
             { "TorchScript Export" = "user-guide/deployment/torchscript-export.md" },
             { "C++ Deployment" = "user-guide/deployment/cpp-deployment.md" },
             { "Mobile Deployment" = "user-guide/deployment/mobile-deployment.md" },
@@ -148,6 +149,7 @@ nav = [
             { "Backbone" = "api/backbone.md" },
             { "Heads" = "api/heads.md" },
             { "Losses" = "api/losses.md" },
+            { "Loss Registry" = "api/loss-registry.md" },
         ]},
         { "Metrics & Logging" = [
             { "Metrics" = "api/metrics.md" },
@@ -343,6 +345,7 @@ icon = "fontawesome/brands/python"
 link = "https://pypi.org/project/autotimm/"
 name = "AutoTimm on PyPI"
 
-[project.extra.analytics]
-provider = "google"
-property = "$GOOGLE_ANALYTICS_KEY"
+# Uncomment and set a valid Google Analytics 4 measurement ID (G-XXXXXXXXXX) to enable analytics:
+# [project.extra.analytics]
+# provider = "google"
+# property = "G-XXXXXXXXXX"

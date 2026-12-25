@@ -1,3 +1,7 @@
+---
+description: Resolve AutoTimm installation, Python version compatibility, PyTorch CUDA wheel, and optional dependency issues.
+---
+
 # Installation & Dependencies
 
 Installation and dependency issues.

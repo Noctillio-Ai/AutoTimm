@@ -1,3 +1,7 @@
+---
+description: 'API reference for AutoTimm AutoTrainer and TunerConfig: PyTorch Lightning training with automatic learning rate and batch size tuning.'
+---
+
 # AutoTrainer & TunerConfig
 
 Configured PyTorch Lightning Trainer with auto-tuning support. For YAML-config-driven training from the command line, see [AutoTimmCLI](cli.md).

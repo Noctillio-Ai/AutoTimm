@@ -1,3 +1,7 @@
+---
+description: 'API reference for AutoTimm Loss Registry: discover, configure, and register built-in or custom loss functions by vision task.'
+---
+
 # Loss Registry API
 
 The Loss Registry provides a centralized system for discovering, accessing, and managing loss functions across AutoTimm.

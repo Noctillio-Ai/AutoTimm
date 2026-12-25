@@ -1,3 +1,7 @@
+---
+description: Migrate existing PyTorch, timm, or PyTorch Lightning computer vision projects to AutoTimm with minimal code changes.
+---
+
 # Migration Guide
 
 This guide helps you migrate existing deep learning projects to AutoTimm from other frameworks and libraries.

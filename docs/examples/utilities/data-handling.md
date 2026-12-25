@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples for dataset loading, torchvision and albumentations augmentations, and class-balanced sampling.
+---
+
 # Data Handling Examples
 
 This page demonstrates data loading, augmentation, and balanced sampling techniques.

@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm CLI examples for training, evaluating, and exporting vision models using YAML configuration files.
+---
+
 # CLI Examples
 
 Train AutoTimm models from the command line using YAML configuration files.

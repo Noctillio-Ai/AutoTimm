@@ -1,3 +1,7 @@
+---
+description: Prepare and load COCO or CSV object detection datasets in AutoTimm with DetectionDataModule and bounding box augmentations.
+---
+
 # Object Detection Data
 
 The `DetectionDataModule` handles object detection datasets in COCO format and [CSV format](csv-data.md#object-detection), including support for custom annotations, class filtering, and detection-specific augmentations.

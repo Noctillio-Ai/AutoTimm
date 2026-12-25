@@ -1,3 +1,7 @@
+---
+description: Compare Hugging Face Hub timm models and Hugging Face Transformers vision models with AutoTimm and PyTorch Lightning.
+---
+
 # HuggingFace Integration Overview
 
 This guide compares the different approaches for using HuggingFace models with AutoTimm, PyTorch Lightning, and AutoTrainer.

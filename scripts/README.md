@@ -17,7 +17,7 @@ This script:
 1. Runs `zensical build --clean` to generate the documentation
 2. Enhances the sitemap with SEO metadata (lastmod, changefreq, priority)
 3. Copies `robots.txt` to the site directory
-4. Creates a backup of the original sitemap at `site/sitemap.xml.bak`
+4. Keeps `site/sitemap.xml.gz` in sync when present
 
 ### `enhance_sitemap.py`
 
@@ -29,7 +29,7 @@ python scripts/enhance_sitemap.py
 ```
 
 This script adds:
-- **lastmod**: Current date in W3C format
+- **lastmod**: Last git commit date (`YYYY-MM-DD`) for each Markdown source file (falls back to build date if unavailable)
 - **changefreq**: Update frequency based on content type
   - Weekly: Home, Getting Started, User Guide
   - Monthly: API docs, Examples, Troubleshooting
@@ -70,5 +70,4 @@ If the sitemap is not found:
 ## Files Generated
 
 - `site/sitemap.xml` - Enhanced sitemap with SEO metadata
-- `site/sitemap.xml.bak` - Backup of the original sitemap
 - `site/robots.txt` - Copy of robots.txt for search engine crawlers

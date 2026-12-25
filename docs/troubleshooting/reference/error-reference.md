@@ -1,3 +1,7 @@
+---
+description: Quick reference of common AutoTimm exception messages, root causes, and copy-paste solutions for fast debugging.
+---
+
 # Common Error Reference
 
 Quick reference for common error messages and solutions.

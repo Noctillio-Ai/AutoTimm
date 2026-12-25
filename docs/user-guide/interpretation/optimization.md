@@ -1,3 +1,7 @@
+---
+description: Accelerate AutoTimm model interpretation in production with caching, batched attribution, profiling, and compiled execution.
+---
+
 # Performance Optimization
 
 Production-ready optimization utilities for faster model interpretation including caching, batch processing, profiling, and model optimization.

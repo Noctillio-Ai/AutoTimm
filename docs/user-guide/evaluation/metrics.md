@@ -1,3 +1,7 @@
+---
+description: Configure explicit torchmetrics evaluation in AutoTimm with MetricConfig and MetricManager across train, validation, and test.
+---
+
 # Metrics
 
 AutoTimm uses explicit metric configuration through `MetricConfig` and `MetricManager`. No default metrics are provided - you must specify exactly what you want to track.

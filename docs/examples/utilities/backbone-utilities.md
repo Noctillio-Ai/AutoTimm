@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples for searching, comparing, and inspecting 1000+ pretrained timm backbone architectures.
+---
+
 # Backbone Utilities Examples
 
 This page demonstrates how to explore and use timm backbones in AutoTimm.

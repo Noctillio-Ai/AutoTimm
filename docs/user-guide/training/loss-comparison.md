@@ -1,3 +1,7 @@
+---
+description: Compare Focal, GIoU, Dice, Tversky, and Cross-Entropy losses in AutoTimm to select the best loss for your vision task.
+---
+
 # Loss Function Comparison
 
 AutoTimm provides specialized loss functions for object detection and segmentation tasks. This guide compares available losses and helps you choose the right one for your use case.

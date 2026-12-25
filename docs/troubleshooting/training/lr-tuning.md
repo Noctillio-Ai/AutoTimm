@@ -1,3 +1,7 @@
+---
+description: Troubleshoot AutoTimm automatic learning rate finder failures, noisy loss curves, and suboptimal LR suggestions.
+---
+
 # LR Tuning Failures
 
 The learning rate finder may fail or produce suboptimal results.

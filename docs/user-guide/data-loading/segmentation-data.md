@@ -1,3 +1,7 @@
+---
+description: Load semantic and instance segmentation masks in AutoTimm using SegmentationDataModule and InstanceSegmentationDataModule.
+---
+
 # Segmentation Data Loading
 
 This guide covers data loading for semantic and instance segmentation tasks. For CSV-based data loading, see [CSV Data Loading](csv-data.md#semantic-segmentation).

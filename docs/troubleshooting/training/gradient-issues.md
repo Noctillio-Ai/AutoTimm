@@ -1,3 +1,7 @@
+---
+description: Resolve exploding or vanishing gradients in AutoTimm using gradient clipping, learning rate warmup, and norm monitoring.
+---
+
 # Gradient Issues
 
 Problems with gradient explosion and gradient monitoring.

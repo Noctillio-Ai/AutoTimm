@@ -1,3 +1,7 @@
+---
+description: 'Reference for all AutoTimm model interpretation methods: GradCAM, GradCAM++, Integrated Gradients, SmoothGrad, and Attention Rollout.'
+---
+
 # Interpretation Methods
 
 Complete reference for all interpretation methods in AutoTimm.

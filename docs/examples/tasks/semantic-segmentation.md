@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm semantic segmentation examples using DeepLabV3+ and FCN with Dice, Tversky, and combined segmentation losses.
+---
+
 # Semantic Segmentation Examples
 
 Complete examples for training semantic segmentation models with AutoTimm.

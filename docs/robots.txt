@@ -1,8 +1,6 @@
 User-agent: *
 Allow: /
 Disallow: /search/
-Disallow: /assets/javascripts/
-Disallow: /assets/stylesheets/
 
 # Sitemaps
 Sitemap: https://noctillio-ai.github.io/AutoTimm/sitemap.xml

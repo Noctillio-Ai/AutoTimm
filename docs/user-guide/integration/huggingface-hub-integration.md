@@ -1,3 +1,7 @@
+---
+description: Load, fine-tune, and push timm-compatible pretrained vision models from Hugging Face Hub directly inside AutoTimm.
+---
+
 # Hugging Face Hub Integration
 
 AutoTimm seamlessly integrates with Hugging Face Hub, giving you access to thousands of timm-compatible pretrained models with version control, model cards, and community contributions.

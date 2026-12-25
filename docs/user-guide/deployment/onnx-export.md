@@ -1,3 +1,7 @@
+---
+description: Export AutoTimm vision models to ONNX for fast cross-platform inference with ONNX Runtime, TensorRT, OpenVINO, and CoreML.
+---
+
 # ONNX Export
 
 Export trained AutoTimm models to ONNX format for cross-platform deployment with ONNX Runtime, TensorRT, OpenVINO, CoreML, and more.

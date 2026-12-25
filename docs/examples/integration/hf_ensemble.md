@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples for ensembling multiple HuggingFace Hub vision models and applying knowledge distillation.
+---
+
 # Model Ensemble & Knowledge Distillation
 
 Combine multiple models and distill knowledge into compact students for production deployment.

@@ -1,3 +1,7 @@
+---
+description: Diagnose and fix model convergence failures, stagnant validation accuracy, and underfitting or overfitting in AutoTimm.
+---
+
 # Convergence Problems
 
 Common convergence issues and how to fix them.

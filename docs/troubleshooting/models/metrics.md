@@ -1,3 +1,7 @@
+---
+description: Troubleshoot AutoTimm metric calculation errors, num_classes mismatches, mAP evaluation issues, and stage logging problems.
+---
+
 # Metric Calculation Issues
 
 Problems with metric configuration and values.

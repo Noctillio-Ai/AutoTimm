@@ -1,3 +1,7 @@
+---
+description: 'Train PyTorch vision models with AutoTimm AutoTrainer: automatic LR and batch size tuning, mixed precision, and multi-GPU support.'
+---
+
 # Training
 
 AutoTimm provides `AutoTrainer`, a configured PyTorch Lightning Trainer with sensible defaults and built-in support for auto-tuning, logging, and checkpointing.

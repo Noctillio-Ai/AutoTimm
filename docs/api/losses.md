@@ -1,3 +1,7 @@
+---
+description: API reference for AutoTimm loss functions including Focal Loss, GIoU, Dice, Tversky, Combined Segmentation, and FCOS losses.
+---
+
 # Loss Functions
 
 Loss functions for object detection tasks.

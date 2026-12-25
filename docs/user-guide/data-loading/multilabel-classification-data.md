@@ -1,3 +1,7 @@
+---
+description: Train multi-label image classifiers in AutoTimm using MultiLabelImageDataModule with CSV annotations and custom transforms.
+---
+
 # Multi-Label Classification Data
 
 The `MultiLabelImageDataModule` handles multi-label image classification datasets from CSV files, where each image can belong to multiple classes simultaneously.

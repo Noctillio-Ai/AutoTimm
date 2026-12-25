@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples for custom dataset pipelines and advanced data augmentation with HuggingFace Hub vision models.
+---
+
 # Custom Datasets & Advanced Augmentation
 
 Comprehensive examples for advanced dataset handling and augmentation strategies with HuggingFace models.

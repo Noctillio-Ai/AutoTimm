@@ -1,3 +1,7 @@
+---
+description: Load classification, multi-label, object detection, and segmentation datasets from CSV files in AutoTimm without reformatting folders.
+---
+
 # CSV Data Loading
 
 AutoTimm supports CSV-based data loading for all task types, making it easy to work with datasets from Kaggle, custom annotations, and other tabular formats without converting to folder-based or COCO JSON structures.

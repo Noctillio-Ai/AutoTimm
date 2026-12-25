@@ -1,3 +1,7 @@
+---
+description: Export AutoTimm classification, detection, and segmentation models to TorchScript and ONNX for production inference pipelines.
+---
+
 # Model Export
 
 This guide covers how to export trained AutoTimm models to production-ready formats like TorchScript and ONNX.

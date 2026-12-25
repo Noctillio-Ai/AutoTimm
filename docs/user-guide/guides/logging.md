@@ -1,3 +1,7 @@
+---
+description: Track AutoTimm experiments with TensorBoard, MLflow, Weights & Biases, and CSV loggers using LoggerConfig and LoggerManager.
+---
+
 # Logging
 
 AutoTimm supports multiple logging backends through `LoggerConfig` and `LoggerManager`. Log to TensorBoard, MLflow, Weights & Biases, and CSV simultaneously.

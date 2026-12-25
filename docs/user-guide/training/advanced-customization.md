@@ -1,3 +1,7 @@
+---
+description: Customize AutoTimm models with custom prediction heads, loss functions, optimizers, LR schedulers, and PyTorch Lightning callbacks.
+---
+
 # Advanced Customization
 
 This guide covers advanced customization options in AutoTimm, including custom heads, loss functions, metrics, backbone modifications, and Lightning callbacks.

@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples for automated hyperparameter optimization of HuggingFace vision models using Optuna.
+---
+
 # Hyperparameter Tuning with Optuna
 
 Automate hyperparameter optimization using Optuna for finding optimal training configurations.

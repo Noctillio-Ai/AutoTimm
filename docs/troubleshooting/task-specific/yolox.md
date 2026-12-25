@@ -1,3 +1,7 @@
+---
+description: Fix YOLOX object detection training issues in AutoTimm including pretrained weights, mosaic augmentation, and low mAP scores.
+---
+
 # YOLOX Training Issues
 
 Problems specific to YOLOX object detection.

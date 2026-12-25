@@ -1,3 +1,7 @@
+---
+description: Resolve AutoTimm checkpoint loading, state_dict key mismatch, torch.compile, and pretrained timm weight download errors.
+---
+
 # Model Loading and Checkpoint Issues
 
 Problems loading models and checkpoints.

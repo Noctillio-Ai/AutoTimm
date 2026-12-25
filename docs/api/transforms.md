@@ -1,3 +1,7 @@
+---
+description: 'API reference for AutoTimm TransformConfig: unified torchvision and albumentations preprocessing with model-specific normalization.'
+---
+
 # TransformConfig
 
 Unified transform configuration for models and data modules.

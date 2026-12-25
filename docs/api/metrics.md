@@ -1,3 +1,7 @@
+---
+description: API reference for AutoTimm MetricConfig and MetricManager for explicit torchmetrics tracking across training, validation, and test stages.
+---
+
 # Metrics
 
 Metric configuration and management for training.

@@ -1,3 +1,7 @@
+---
+description: Apply GradCAM and attribution maps specifically to object detection and semantic segmentation models with AutoTimm task adapters.
+---
+
 # Task-Specific Interpretation
 
 AutoTimm provides specialized interpretation functions for object detection and semantic segmentation tasks.

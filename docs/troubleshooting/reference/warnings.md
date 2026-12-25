@@ -1,3 +1,7 @@
+---
+description: Quick reference explaining common AutoTimm, PyTorch Lightning, and timm warning messages and when to address or silence them.
+---
+
 # Common Warning Messages
 
 Quick reference for common warning messages.

@@ -1,3 +1,7 @@
+---
+description: Fix NaN and Inf training losses in AutoTimm caused by high learning rates, mixed precision overflow, or invalid labels.
+---
+
 # NaN Losses
 
 NaN (Not a Number) losses typically indicate numerical instability during training.

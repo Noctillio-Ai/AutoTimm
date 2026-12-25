@@ -1,3 +1,7 @@
+---
+description: Run inference with trained AutoTimm ObjectDetector and YOLOX models to predict, filter, and visualize bounding boxes.
+---
+
 # Object Detection Inference
 
 This guide covers how to use trained object detection models for inference and prediction.

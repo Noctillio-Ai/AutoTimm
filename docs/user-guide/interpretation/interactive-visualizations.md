@@ -1,3 +1,7 @@
+---
+description: Generate interactive Plotly HTML model interpretation reports with zoom, pan, and hover overlays in AutoTimm.
+---
+
 # Interactive Visualizations
 
 Interactive visualizations provide Plotly-based HTML reports for exploring model interpretations in web browsers with zoom, pan, and hover capabilities.

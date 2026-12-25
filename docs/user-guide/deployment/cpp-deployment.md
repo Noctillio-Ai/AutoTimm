@@ -1,3 +1,7 @@
+---
+description: Deploy trained AutoTimm vision models in C++ production applications using TorchScript and LibTorch with zero Python overhead.
+---
+
 # C++ Deployment
 
 Deploy AutoTimm models to C++ applications using TorchScript and LibTorch.

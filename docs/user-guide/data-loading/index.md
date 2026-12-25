@@ -1,3 +1,7 @@
+---
+description: Overview of AutoTimm data modules for image classification, multi-label, object detection, semantic, and instance segmentation.
+---
+
 # Data Loading
 
 AutoTimm provides specialized data modules for different computer vision tasks:
