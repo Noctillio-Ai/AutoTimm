@@ -1,3 +1,7 @@
+---
+description: 'API reference for AutoTimm model export utilities: convert trained PyTorch vision models to TorchScript and ONNX formats.'
+---
+
 # Export API Reference
 
 Complete API reference for AutoTimm's export module.

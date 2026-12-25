@@ -1,3 +1,7 @@
+---
+description: Run single-image and batch inference with trained AutoTimm ImageClassifier checkpoints and extract class probabilities.
+---
+
 # Classification Model Inference
 
 This guide covers how to use trained classification models for inference and prediction.

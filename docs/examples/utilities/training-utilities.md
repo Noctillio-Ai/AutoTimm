@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples for automatic LR finding, batch size tuning, mixed precision, and multi-GPU distributed training.
+---
+
 # Training Utilities Examples
 
 This page demonstrates training optimization utilities including auto-tuning and multi-GPU training.

@@ -1,3 +1,7 @@
+---
+description: Quantitatively evaluate explanation faithfulness and sensitivity in AutoTimm using deletion, insertion, and sanity check metrics.
+---
+
 # Explanation Quality Metrics
 
 Quantitatively evaluate the quality of your interpretations using standardized metrics.

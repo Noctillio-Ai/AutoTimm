@@ -1,3 +1,7 @@
+---
+description: Choose the right evaluation metrics in AutoTimm for classification, multi-label, object detection (mAP), and segmentation (mIoU).
+---
+
 # Metric Selection Guide
 
 This guide helps you choose the right metrics for your computer vision task and configure them properly in AutoTimm.

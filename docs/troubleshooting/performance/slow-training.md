@@ -1,3 +1,7 @@
+---
+description: Speed up slow AutoTimm training runs by optimizing DataLoader workers, mixed precision, torch.compile, and image preprocessing.
+---
+
 # Slow Training
 
 Training speed optimization and identifying bottlenecks.

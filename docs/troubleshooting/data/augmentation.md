@@ -1,3 +1,7 @@
+---
+description: Troubleshoot AutoTimm data augmentation and transform issues across torchvision, albumentations, bounding boxes, and masks.
+---
+
 # Data Augmentation Issues
 
 Transform and augmentation configuration problems.

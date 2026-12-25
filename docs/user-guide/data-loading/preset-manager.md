@@ -1,3 +1,7 @@
+---
+description: Use the AutoTimm Preset Manager to choose optimal torchvision or albumentations transform presets for your vision task.
+---
+
 # Preset Manager
 
 The Preset Manager is an intelligent system that helps you choose the best transform backend (torchvision vs albumentations) based on your specific task and requirements.

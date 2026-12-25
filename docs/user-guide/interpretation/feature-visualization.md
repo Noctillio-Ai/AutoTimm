@@ -1,3 +1,7 @@
+---
+description: Inspect and visualize intermediate CNN and Vision Transformer feature maps using AutoTimm FeatureVisualizer.
+---
+
 # Feature Visualization
 
 The `FeatureVisualizer` class provides tools for analyzing and visualizing feature maps from any layer in your neural network.

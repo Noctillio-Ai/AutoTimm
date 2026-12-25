@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm object detection examples using FCOS and YOLOX with COCO datasets and custom timm backbones.
+---
+
 # Object Detection Examples
 
 This page demonstrates object detection tasks using AutoTimm.

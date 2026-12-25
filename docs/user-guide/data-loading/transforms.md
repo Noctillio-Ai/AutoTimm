@@ -1,3 +1,7 @@
+---
+description: Configure image preprocessing and data augmentation in AutoTimm with torchvision, albumentations, and timm model normalization.
+---
+
 # Transforms
 
 AutoTimm provides a flexible transform system for image preprocessing and augmentation, supporting both torchvision and albumentations backends with model-specific normalization.

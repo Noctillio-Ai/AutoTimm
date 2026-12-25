@@ -1,3 +1,7 @@
+---
+description: Achieve deterministic, reproducible computer vision training in AutoTimm across Python, NumPy, PyTorch, and CUDA.
+---
+
 # Reproducibility Guide
 
 AutoTimm is designed with reproducibility as a first-class feature. This guide covers everything you need to know about achieving consistent, reproducible results in your experiments.

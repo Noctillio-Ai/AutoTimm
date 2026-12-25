@@ -1,3 +1,7 @@
+---
+description: Guide to running inference, batch prediction, visualization, and model export with trained AutoTimm vision models.
+---
+
 # Inference
 
 This guide covers how to use trained AutoTimm models for inference and prediction.

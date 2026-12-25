@@ -1,3 +1,7 @@
+---
+description: 'API reference for AutoTimm utility functions: model discovery, architecture inspection, deterministic seeding, and library logging.'
+---
+
 # Utilities & Logging
 
 Utility functions for model inspection, discovery, reproducibility, and library-wide logging.

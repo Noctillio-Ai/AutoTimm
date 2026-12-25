@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples demonstrating Hugging Face Hub integration for image classification, detection, and segmentation.
+---
+
 # Hugging Face Hub Examples
 
 This guide demonstrates how to use Hugging Face Hub models with AutoTimm for various computer vision tasks.

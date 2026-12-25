@@ -1,6 +1,6 @@
 ---
-title: AutoTimm - Automated Deep Learning for Computer Vision
-description: Build computer vision models with less setup. Explore 1000+ timm backbones for classification, detection, and segmentation with PyTorch Lightning.
+title: AutoTimm — Automated Deep Learning for Computer Vision
+description: AutoTimm is an automated deep learning library for computer vision. Train classification, object detection, and segmentation models with 1000+ timm backbones.
 hide:
   - navigation
   - toc
@@ -8,7 +8,7 @@ hide:
 
 <div class="at-home">
 <section class="at-hero" aria-labelledby="hero-title">
-<img class="at-floating-logo" src="autotimm.png" alt="AutoTimm" width="1166" height="444" decoding="async">
+<img class="at-floating-logo" src="autotimm.png" alt="AutoTimm — Automated Deep Learning for Computer Vision" width="1166" height="444" decoding="async" fetchpriority="high">
 <h1 id="hero-title">Build vision models.<br><span>Keep your focus.</span></h1>
 <p class="at-lead">From your first dataset to your next breakthrough.<br> Classification, detection, and segmentation with the tools you already know.</p>
 <div class="at-actions"><a class="at-button at-primary" href="getting-started/quickstart/">Get started <span aria-hidden="true">→</span></a><a class="at-button at-secondary" href="https://github.com/Noctillio-Ai/AutoTimm">View on GitHub <span aria-hidden="true">↗</span></a></div>

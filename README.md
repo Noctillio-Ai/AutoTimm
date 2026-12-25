@@ -14,11 +14,12 @@ Production-ready computer vision framework powered by
 <br>
 
 [![PyPI](https://img.shields.io/pypi/v/autotimm?color=blue&logo=pypi&logoColor=white)](https://pypi.org/project/autotimm/)
+[![Documentation](https://img.shields.io/badge/docs-AutoTimm-2563EB?style=flat-square)](https://noctillio-ai.github.io/AutoTimm/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![GitHub Stars](https://img.shields.io/github/stars/theja-vanka/AutoTimm?style=flat-square&color=gold)](../../stargazers)
-[![GitHub Issues](https://img.shields.io/github/issues/theja-vanka/AutoTimm?style=flat-square)](../../issues)
-[![GitHub PRs](https://img.shields.io/github/issues-pr/theja-vanka/AutoTimm?style=flat-square)](../../pulls)
-[![Last Commit](https://img.shields.io/github/last-commit/theja-vanka/AutoTimm?style=flat-square)](../../commits)
+[![GitHub Stars](https://img.shields.io/github/stars/Noctillio-Ai/AutoTimm?style=flat-square&color=gold)](../../stargazers)
+[![GitHub Issues](https://img.shields.io/github/issues/Noctillio-Ai/AutoTimm?style=flat-square)](../../issues)
+[![GitHub PRs](https://img.shields.io/github/issues-pr/Noctillio-Ai/AutoTimm?style=flat-square)](../../pulls)
+[![Last Commit](https://img.shields.io/github/last-commit/Noctillio-Ai/AutoTimm?style=flat-square)](../../commits)
 
 <br>
 
@@ -498,13 +499,14 @@ graph TD
 
 | Section | Description |
 | :--- | :--- |
-| [Quick Start](https://theja-vanka.github.io/AutoTimm/getting-started/quickstart/) | Get up and running in 5 minutes |
-| [User Guide](https://theja-vanka.github.io/AutoTimm/user-guide/data-loading/) | In-depth guides for all features |
-| [Interpretation Guide](https://theja-vanka.github.io/AutoTimm/user-guide/interpretation/) | Model explainability and visualization |
-| [YOLOX Guide](https://theja-vanka.github.io/AutoTimm/user-guide/models/yolox-detector/) | Complete YOLOX implementation guide |
-| [CLI Guide](https://theja-vanka.github.io/AutoTimm/user-guide/training/cli/) | Train from YAML configs on the command line |
-| [API Reference](https://theja-vanka.github.io/AutoTimm/api/) | Complete API documentation |
-| [Examples](https://theja-vanka.github.io/AutoTimm/examples/) | 50+ runnable code examples |
+| [Documentation Home](https://noctillio-ai.github.io/AutoTimm/) | Official AutoTimm documentation website |
+| [Quick Start](https://noctillio-ai.github.io/AutoTimm/getting-started/quickstart/) | Get up and running in 5 minutes |
+| [User Guide](https://noctillio-ai.github.io/AutoTimm/user-guide/) | In-depth guides for all features |
+| [Interpretation Guide](https://noctillio-ai.github.io/AutoTimm/user-guide/interpretation/) | Model explainability and visualization |
+| [YOLOX Guide](https://noctillio-ai.github.io/AutoTimm/user-guide/models/yolox-detector/) | Complete YOLOX implementation guide |
+| [CLI Guide](https://noctillio-ai.github.io/AutoTimm/user-guide/training/cli/) | Train from YAML configs on the command line |
+| [API Reference](https://noctillio-ai.github.io/AutoTimm/api/) | Complete API documentation |
+| [Examples](https://noctillio-ai.github.io/AutoTimm/examples/) | 50+ runnable code examples |
 
 <details>
 <summary><b>Ready-to-Run Examples</b></summary>
@@ -522,7 +524,7 @@ graph TD
 
 **CLI Configs** — [classification.yaml](examples/cli/classification.yaml) · [detection.yaml](examples/cli/detection.yaml) · [segmentation.yaml](examples/cli/segmentation.yaml)
 
-[Browse all examples](https://theja-vanka.github.io/AutoTimm/examples/)
+[Browse all examples](https://noctillio-ai.github.io/AutoTimm/examples/)
 
 </details>
 
@@ -556,7 +558,7 @@ Contributions, issues, and feature requests are welcome! See the [issues page](.
 5. **Open** a Pull Request
 
 ```bash
-git clone https://github.com/theja-vanka/AutoTimm.git && cd AutoTimm
+git clone https://github.com/Noctillio-Ai/AutoTimm.git && cd AutoTimm
 pip install -e ".[dev,all]"
 pytest tests/ -v
 ```
@@ -569,7 +571,7 @@ pytest tests/ -v
 @software{autotimm,
   author = {Krishnatheja Vanka},
   title = {AutoTimm: Automatic PyTorch Image Models},
-  url = {https://github.com/theja-vanka/AutoTimm},
+  url = {https://github.com/Noctillio-Ai/AutoTimm},
   year = {2026},
 }
 ```

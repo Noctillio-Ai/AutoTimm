@@ -1,3 +1,7 @@
+---
+description: 'API reference for AutoTimm ImageDataModule: load built-in, folder-based, or CSV image classification datasets with transforms.'
+---
+
 # ImageDataModule
 
 Lightning data module for image classification datasets.

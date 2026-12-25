@@ -1,3 +1,7 @@
+---
+description: 'API reference for AutoTimmCLI: YAML-config-driven command-line training, validation, testing, and prediction with PyTorch Lightning.'
+---
+
 # AutoTimmCLI
 
 YAML-config-driven command-line interface built on LightningCLI.

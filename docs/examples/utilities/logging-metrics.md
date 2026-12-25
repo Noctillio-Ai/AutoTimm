@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples for configuring torchmetrics and experiment logging with TensorBoard, MLflow, Weights & Biases, and CSV.
+---
+
 # Logging and Metrics Examples
 
 Quick examples for logging and evaluation. For comprehensive documentation, see the [Logging Guide](../../user-guide/guides/logging.md) and [Metrics Guide](../../user-guide/evaluation/metrics.md).

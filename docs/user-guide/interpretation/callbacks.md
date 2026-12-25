@@ -1,3 +1,7 @@
+---
+description: Automatically log GradCAM heatmaps and feature visualizations during training with AutoTimm PyTorch Lightning callbacks.
+---
+
 # Training Callbacks
 
 PyTorch Lightning callbacks for automatic interpretation and feature monitoring during training.

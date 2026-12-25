@@ -1,3 +1,7 @@
+---
+description: Train, validate, test, and predict AutoTimm computer vision models from the command line using YAML configs and AutoTimmCLI.
+---
+
 # Command-Line Interface (CLI)
 
 AutoTimm provides a YAML-config-driven command-line interface built on [LightningCLI](https://lightning.ai/docs/pytorch/stable/cli/lightning_cli.html). Train, validate, test, and run predictions without writing Python scripts.

@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples for explaining HuggingFace Hub vision model predictions with GradCAM, Integrated Gradients, and attention.
+---
+
 # Model Interpretation with HuggingFace Hub Models
 
 Comprehensive guide to interpreting and explaining predictions from HuggingFace Hub models.

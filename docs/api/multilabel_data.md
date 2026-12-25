@@ -1,3 +1,7 @@
+---
+description: 'API reference for AutoTimm MultiLabelImageDataModule: load multi-label image classification datasets from CSV files.'
+---
+
 # MultiLabelImageDataModule
 
 Lightning data module for multi-label image classification from CSV files.

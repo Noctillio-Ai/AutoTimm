@@ -1,3 +1,7 @@
+---
+description: Explain and visualize computer vision model predictions in AutoTimm with GradCAM, Integrated Gradients, and attention maps.
+---
+
 # Model Interpretation & Visualization
 
 AutoTimm provides comprehensive tools for interpreting and visualizing deep learning models. Understanding what your models learn and how they make decisions is crucial for debugging, building trust, and improving performance.

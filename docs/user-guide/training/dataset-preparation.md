@@ -1,3 +1,7 @@
+---
+description: Prepare datasets for AutoTimm image classification, multi-label, COCO object detection, semantic, and instance segmentation.
+---
+
 # Dataset Preparation
 
 This guide covers how to prepare datasets for all tasks supported by AutoTimm: image classification, object detection, semantic segmentation, and instance segmentation.

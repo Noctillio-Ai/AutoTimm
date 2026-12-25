@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples for loading classification, multi-label, detection, and segmentation datasets directly from CSV files.
+---
+
 # CSV Data Loading Examples
 
 This page demonstrates loading data from CSV files for all task types.

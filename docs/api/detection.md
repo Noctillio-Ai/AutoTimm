@@ -1,3 +1,7 @@
+---
+description: 'API reference for AutoTimm ObjectDetector: anchor-free FCOS and YOLOX object detection with timm backbones and FPN necks.'
+---
+
 # ObjectDetector
 
 Anchor-free object detector with timm backbones and Feature Pyramid Networks, supporting FCOS and YOLOX architectures.

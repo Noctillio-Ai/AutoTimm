@@ -1,3 +1,7 @@
+---
+description: API reference for AutoTimm backbone creation, discovery, and configuration across 1000+ pretrained timm vision models.
+---
+
 # Backbone
 
 Backbone creation and discovery via timm.

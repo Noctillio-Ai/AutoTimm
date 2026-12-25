@@ -1,3 +1,7 @@
+---
+description: Fix AutoTimm GPU, CUDA, Apple Silicon MPS, and CPU device mismatch errors in PyTorch and PyTorch Lightning.
+---
+
 # Device Errors
 
 CUDA, MPS, and multi-GPU issues.

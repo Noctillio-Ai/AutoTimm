@@ -1,3 +1,7 @@
+---
+description: Quick reference cheat sheet for training, evaluating, and exporting YOLOX object detection models in AutoTimm.
+---
+
 # YOLOX Quick Reference
 
 Fast reference for using YOLOX in AutoTimm.

@@ -1,3 +1,7 @@
+---
+description: Fix non-deterministic training results and seeding discrepancies in AutoTimm with PyTorch and CUDA deterministic settings.
+---
+
 # Reproducibility Issues
 
 Problems with deterministic training and seeding.

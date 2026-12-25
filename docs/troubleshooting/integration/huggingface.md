@@ -1,3 +1,7 @@
+---
+description: Fix AutoTimm HuggingFace Hub authentication, model download, cache, and Transformers backbone compatibility issues.
+---
+
 # HuggingFace Integration Issues
 
 Problems using HuggingFace Hub models.

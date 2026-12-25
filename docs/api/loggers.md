@@ -1,3 +1,7 @@
+---
+description: API reference for AutoTimm LoggerConfig and LoggerManager to track experiments with TensorBoard, MLflow, Weights & Biases, and CSV.
+---
+
 # Loggers
 
 Logger configuration and management for experiment tracking.

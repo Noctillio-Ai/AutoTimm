@@ -1,3 +1,7 @@
+---
+description: Compare accuracy, throughput, and GPU memory benchmarks across timm backbones and computer vision tasks in AutoTimm.
+---
+
 # Performance Benchmarks
 
 This guide provides performance benchmarks for different backbone architectures and tasks in AutoTimm. Use these to select the right model for your accuracy, speed, and memory requirements.

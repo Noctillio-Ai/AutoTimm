@@ -1,142 +1,203 @@
 {% extends "base.html" %}
 
+{% block htmltitle %}
+  {% set _site_base = config.site_url if config.site_url else "https://noctillio-ai.github.io/AutoTimm/" %}
+  {% if not (_site_base is endingwith("/")) %}
+    {% set _site_base = _site_base ~ "/" %}
+  {% endif %}
+  {% set _is_home = page and (page.is_homepage or page.canonical_url == _site_base or page.url == "" or page.url == ".") %}
+  {% if _is_home %}
+    <title>{{ page.meta.title if (page.meta and page.meta.title) else config.site_name }}</title>
+  {% elif page and page.meta and page.meta.title %}
+    <title>{{ page.meta.title }} - {{ config.site_name }}</title>
+  {% elif page and page.title %}
+    <title>{{ page.title | striptags }} - {{ config.site_name }}</title>
+  {% else %}
+    <title>{{ config.site_name }}</title>
+  {% endif %}
+{% endblock %}
+
 {% block extrahead %}
+  {{ super() }}
+  {% set site_base = config.site_url if config.site_url else "https://noctillio-ai.github.io/AutoTimm/" %}
+  {% if not (site_base is endingwith("/")) %}
+    {% set site_base = site_base ~ "/" %}
+  {% endif %}
+  {% set canonical_url = page.canonical_url if (page and page.canonical_url) else site_base %}
+  {% set is_home = page and (page.is_homepage or canonical_url == site_base or page.url == "" or page.url == ".") %}
+  {% set raw_title = page.meta.title if (page and page.meta and page.meta.title) else (page.title | striptags if (page and page.title) else config.site_name) %}
+  {% set full_title = raw_title if is_home else (raw_title ~ " - " ~ config.site_name) %}
+  {% set page_description = page.meta.description if (page and page.meta and page.meta.description) else config.site_description %}
+  {% set og_image = site_base ~ "assets/og-image.png" %}
+
   <!-- Google Site Verification -->
   <meta name="google-site-verification" content="p_z6B5TiMdq2eo0Nv7iOWaYanUBHwf2pxQ5B-qvbE_o">
 
-  <!-- Canonical URL -->
-  <link rel="canonical" href="{{ config.site_url }}{{ page.url }}">
-
-  <!-- Sitemap Reference -->
-  <link rel="sitemap" type="application/xml" title="Sitemap" href="{{ config.site_url }}/sitemap.xml">
-
-  <!-- Referrer Policy -->
-  <meta name="referrer" content="no-referrer-when-downgrade">
-
-  <!-- Home Page Reference -->
-  <link rel="home" href="{{ config.site_url }}/" title="AutoTimm Home">
-
-  <!-- Language -->
-  <meta http-equiv="content-language" content="en">
-
-  <!-- SEO Meta Tags -->
-  {% if page and page.meta and page.meta.description %}
-  <meta name="description" content="{{ page.meta.description }}">
-  {% else %}
-  <meta name="description" content="AutoTimm - Automated deep learning for computer vision. Train image classification, object detection, and segmentation models with 1000+ timm backbones in minimal Python code.">
-  {% endif %}
-  <meta name="keywords" content="PyTorch, Computer Vision, Deep Learning, Image Classification, Object Detection, Semantic Segmentation, Instance Segmentation, Transfer Learning, timm, YOLOX, AutoML, Machine Learning, Neural Networks, CNN, Vision Transformer, ViT, ResNet, EfficientNet, ConvNeXt, Swin Transformer, Model Training, Model Deployment, TorchScript, ONNX, PyTorch Lightning, GradCAM, Model Interpretation">
-  <meta name="author" content="Krishnatheja Vanka">
+  <!-- Crawling & Indexing Directives -->
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
+  <meta name="referrer" content="no-referrer-when-downgrade">
+  <link rel="sitemap" type="application/xml" title="Sitemap" href="{{ site_base }}sitemap.xml">
 
   <!-- Open Graph Meta Tags -->
-  <meta property="og:type" content="website">
-  {% if page and page.meta and page.meta.title %}
-  <meta property="og:title" content="{{ page.meta.title }} - AutoTimm">
-  {% else %}
-  <meta property="og:title" content="{{ page.title }} - AutoTimm">
-  {% endif %}
-  {% if page and page.meta and page.meta.description %}
-  <meta property="og:description" content="{{ page.meta.description }}">
-  {% else %}
-  <meta property="og:description" content="Automated deep learning for computer vision. Train image classification, object detection, and segmentation models with 1000+ timm backbones in minimal code.">
-  {% endif %}
-  <meta property="og:url" content="{{ config.site_url }}{{ page.url }}">
-  <meta property="og:site_name" content="AutoTimm">
-  <meta property="og:image" content="https://noctillio-ai.github.io/AutoTimm/assets/logo.png">
+  <meta property="og:type" content="{{ 'website' if is_home else 'article' }}">
+  <meta property="og:site_name" content="{{ config.site_name }}">
+  <meta property="og:title" content="{{ full_title | e }}">
+  <meta property="og:description" content="{{ page_description | e }}">
+  <meta property="og:url" content="{{ canonical_url }}">
+  <meta property="og:image" content="{{ og_image }}">
+  <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="AutoTimm — Automated Deep Learning for Computer Vision">
   <meta property="og:locale" content="en_US">
 
   <!-- Twitter Card Meta Tags -->
   <meta name="twitter:card" content="summary_large_image">
-  {% if page and page.meta and page.meta.title %}
-  <meta name="twitter:title" content="{{ page.meta.title }} - AutoTimm">
-  {% else %}
-  <meta name="twitter:title" content="{{ page.title }} - AutoTimm">
-  {% endif %}
-  {% if page and page.meta and page.meta.description %}
-  <meta name="twitter:description" content="{{ page.meta.description }}">
-  {% else %}
-  <meta name="twitter:description" content="Automated deep learning for computer vision. Train state-of-the-art models with 1000+ backbones in minimal code.">
-  {% endif %}
-  <meta name="twitter:image" content="https://noctillio-ai.github.io/AutoTimm/assets/logo.png">
+  <meta name="twitter:title" content="{{ full_title | e }}">
+  <meta name="twitter:description" content="{{ page_description | e }}">
+  <meta name="twitter:image" content="{{ og_image }}">
+  <meta name="twitter:image:alt" content="AutoTimm — Automated Deep Learning for Computer Vision">
 
-  <!-- Structured Data: WebSite -->
+  {% if is_home %}
+  <!-- Structured Data: WebSite & SoftwareApplication -->
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@type": "WebSite",
-    "name": "{{ config.site_name }}",
-    "url": "{{ config.site_url }}",
-    "description": "{{ config.site_description }}",
-    "publisher": {
-      "@type": "Person",
-      "name": "{{ config.site_author }}"
-    },
-    "potentialAction": {
-      "@type": "SearchAction",
-      "target": "{{ config.site_url }}?q={search_term_string}",
-      "query-input": "required name=search_term_string"
-    }
-  }
-  </script>
-
-  <!-- Structured Data: SoftwareApplication -->
-  <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@type": "SoftwareSourceCode",
-    "name": "AutoTimm",
-    "description": "Automated deep learning library for computer vision — train image classification, object detection, and segmentation models with 1000+ backbones in minimal Python code.",
-    "url": "https://github.com/Noctillio-Ai/AutoTimm",
-    "codeRepository": "https://github.com/Noctillio-Ai/AutoTimm",
-    "programmingLanguage": "Python",
-    "runtimePlatform": "Python 3.10+",
-    "license": "https://www.apache.org/licenses/LICENSE-2.0",
-    "author": {
-      "@type": "Person",
-      "name": "Krishnatheja Vanka",
-      "url": "https://github.com/theja-vanka"
-    },
-    "operatingSystem": "Linux, macOS, Windows",
-    "applicationCategory": "Machine Learning",
-    "keywords": ["PyTorch", "Computer Vision", "Deep Learning", "Image Classification", "Object Detection", "Segmentation", "timm", "AutoML"]
-  }
-  </script>
-
-  <!-- Structured Data: BreadcrumbList -->
-  {% if page %}
-  <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@type": "BreadcrumbList",
-    "itemListElement": [
+    "@graph": [
       {
-        "@type": "ListItem",
-        "position": 1,
-        "name": "Home",
-        "item": "{{ config.site_url }}"
+        "@type": "WebSite",
+        "@id": {{ (site_base ~ "#website") | tojson }},
+        "name": {{ config.site_name | tojson }},
+        "alternateName": ["autotimm", "AutoTimm Python", "AutoTimm Computer Vision"],
+        "url": {{ site_base | tojson }},
+        "description": {{ config.site_description | tojson }},
+        "inLanguage": "en",
+        "publisher": {
+          "@type": "Person",
+          "@id": {{ (site_base ~ "#author") | tojson }},
+          "name": {{ config.site_author | tojson }},
+          "url": "https://github.com/theja-vanka"
+        }
+      },
+      {
+        "@type": ["SoftwareApplication", "SoftwareSourceCode"],
+        "@id": {{ (site_base ~ "#software") | tojson }},
+        "name": "AutoTimm",
+        "alternateName": "autotimm",
+        "description": {{ config.site_description | tojson }},
+        "url": {{ site_base | tojson }},
+        "codeRepository": "https://github.com/Noctillio-Ai/AutoTimm",
+        "downloadUrl": "https://pypi.org/project/autotimm/",
+        "image": {{ og_image | tojson }},
+        "programmingLanguage": "Python",
+        "runtimePlatform": "Python 3.10+",
+        "operatingSystem": "Linux, macOS, Windows",
+        "applicationCategory": "DeveloperApplication",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "author": {
+          "@type": "Person",
+          "@id": {{ (site_base ~ "#author") | tojson }},
+          "name": {{ config.site_author | tojson }},
+          "url": "https://github.com/theja-vanka"
+        },
+        "sameAs": [
+          "https://github.com/Noctillio-Ai/AutoTimm",
+          "https://pypi.org/project/autotimm/"
+        ]
       }
-      {% if page.parent %}
-      ,{
-        "@type": "ListItem",
-        "position": 2,
-        "name": "{{ page.parent.title }}",
-        "item": "{{ config.site_url }}{{ page.parent.url }}"
+    ]
+  }
+  </script>
+  {% elif page %}
+  <!-- Structured Data: TechArticle & BreadcrumbList -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        "headline": {{ raw_title | tojson }},
+        "description": {{ page_description | tojson }},
+        "url": {{ canonical_url | tojson }},
+        "image": {{ og_image | tojson }},
+        "inLanguage": "en",
+        "author": {
+          "@type": "Person",
+          "name": {{ config.site_author | tojson }},
+          "url": "https://github.com/theja-vanka"
+        },
+        "publisher": {
+          "@type": "Organization",
+          "name": "Noctillio-Ai",
+          "url": "https://github.com/Noctillio-Ai"
+        },
+        "isPartOf": {
+          "@type": "WebSite",
+          "@id": {{ (site_base ~ "#website") | tojson }},
+          "name": {{ config.site_name | tojson }},
+          "url": {{ site_base | tojson }}
+        },
+        "mainEntityOfPage": {
+          "@type": "WebPage",
+          "@id": {{ canonical_url | tojson }}
+        }
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          {
+            "@type": "ListItem",
+            "position": 1,
+            "name": "Home",
+            "item": {{ site_base | tojson }}
+          }
+          {%- set ns = namespace(pos=2, last_url=site_base) -%}
+          {%- if page.ancestors -%}
+            {%- for ancestor in page.ancestors | reverse -%}
+              {%- set a_url = namespace(val=none) -%}
+              {%- if ancestor.url -%}
+                {%- set a_url.val = site_base ~ (ancestor.url | trim("/")) ~ "/" -%}
+              {%- elif ancestor.children -%}
+                {%- for child in ancestor.children -%}
+                  {%- if child.is_index and child.url and a_url.val is none -%}
+                    {%- set a_url.val = site_base ~ (child.url | trim("/")) ~ "/" -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {%- if a_url.val is none and ancestor.children[0].url -%}
+                  {%- set a_url.val = site_base ~ (ancestor.children[0].url | trim("/")) ~ "/" -%}
+                {%- endif -%}
+              {%- endif -%}
+              {%- if a_url.val != ns.last_url -%}
+                ,{
+                  "@type": "ListItem",
+                  "position": {{ ns.pos }},
+                  "name": {{ ancestor.title | striptags | tojson }}
+                  {%- if a_url.val %},
+                  "item": {{ a_url.val | tojson }}
+                  {%- endif %}
+                }
+                {%- set ns.pos = ns.pos + 1 -%}
+                {%- if a_url.val -%}
+                  {%- set ns.last_url = a_url.val -%}
+                {%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {%- if ns.last_url != canonical_url -%}
+          ,{
+            "@type": "ListItem",
+            "position": {{ ns.pos }},
+            "name": {{ raw_title | tojson }},
+            "item": {{ canonical_url | tojson }}
+          }
+          {%- endif -%}
+        ]
       }
-      ,{
-        "@type": "ListItem",
-        "position": 3,
-        "name": "{{ page.title }}"
-      }
-      {% elif page.title != "Home" %}
-      ,{
-        "@type": "ListItem",
-        "position": 2,
-        "name": "{{ page.title }}"
-      }
-      {% endif %}
     ]
   }
   </script>

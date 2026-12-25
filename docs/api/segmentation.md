@@ -1,3 +1,7 @@
+---
+description: API reference for AutoTimm SemanticSegmentor, InstanceSegmentor, and segmentation data modules with DeepLabV3+, FCN, and mask heads.
+---
+
 # Segmentation API Reference
 
 Complete API documentation for semantic and instance segmentation tasks.

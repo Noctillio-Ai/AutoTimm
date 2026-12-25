@@ -1,3 +1,7 @@
+---
+description: Troubleshoot common AutoTimm data loading errors including missing images, DataLoader workers, COCO annotations, and CSV schemas.
+---
+
 # Data Loading Issues
 
 Common data loading problems and solutions.

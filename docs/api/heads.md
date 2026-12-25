@@ -1,3 +1,7 @@
+---
+description: API reference for AutoTimm prediction heads including ClassificationHead, FPN, DetectionHead, DeepLabV3+, MaskHead, and YOLOX heads.
+---
+
 # Heads
 
 Neural network heads for classification and object detection tasks.

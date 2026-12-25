@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm instance segmentation examples using InstanceSegmentor with FCOS detection and per-instance mask prediction.
+---
+
 # Instance Segmentation Examples
 
 Complete examples for training instance segmentation models with AutoTimm.

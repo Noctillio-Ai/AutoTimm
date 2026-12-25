@@ -1,3 +1,7 @@
+---
+description: Runnable AutoTimm examples for visual model interpretation using GradCAM, Integrated Gradients, Saliency, and feature maps.
+---
+
 # Model Interpretation Examples
 
 This page demonstrates model interpretation and visualization techniques for understanding predictions.

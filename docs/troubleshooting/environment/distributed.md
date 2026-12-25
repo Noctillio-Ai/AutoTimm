@@ -1,3 +1,7 @@
+---
+description: Troubleshoot AutoTimm multi-GPU and multi-node DDP distributed training hangs, NCCL errors, and metric synchronization issues.
+---
+
 # Distributed Training Issues
 
 Multi-GPU and multi-node training problems.

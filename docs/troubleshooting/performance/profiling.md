@@ -1,3 +1,7 @@
+---
+description: Profile AutoTimm training and inference pipelines to diagnose GPU underutilization, DataLoader stalls, and CPU bottlenecks.
+---
+
 # Performance Profiling
 
 Identifying bottlenecks in training and inference.

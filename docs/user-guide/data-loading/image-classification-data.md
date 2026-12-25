@@ -1,3 +1,7 @@
+---
+description: Configure AutoTimm ImageDataModule for built-in torchvision datasets, custom ImageFolder directories, and CSV classification files.
+---
+
 # Image Classification Data
 
 The `ImageDataModule` handles image classification datasets including built-in datasets (CIFAR, MNIST), custom folder-structured datasets, and [CSV files](csv-data.md#classification).
