@@ -23,8 +23,8 @@ Production-ready computer vision framework powered by
 
 <br>
 
-![Python](https://img.shields.io/badge/Python-3.10_|_3.11_|_3.12_|_3.13-3776AB?style=for-the-badge&logo=python&logoColor=white)
-![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.10_|_3.11_|_3.12_|_3.13_|_3.14-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![PyTorch](https://img.shields.io/badge/PyTorch-2.6+-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white)
 ![Lightning](https://img.shields.io/badge/Lightning-2.0+-792EE5?style=for-the-badge&logo=pytorchlightning&logoColor=white)
 
 <br>
@@ -92,7 +92,7 @@ Whether you're training an image classifier, an object detector, or a segmentati
 ### Smart Training
 
 - **Auto-tuning** — automatic LR and batch size discovery
-- **torch.compile** — PyTorch 2.0+ optimization enabled by default
+- **torch.compile** — PyTorch 2.6+ optimization enabled by default
 - **Reproducibility** — deterministic seeding across Python, NumPy, PyTorch
 - **Mixed precision** — 16-bit and bf16 training out of the box
 - **Multi-GPU** — distributed training with zero config
@@ -146,6 +146,8 @@ Whether you're training an image classifier, an object detector, or a segmentati
 ```bash
 pip install autotimm
 ```
+
+**Requirements:** Python 3.10–3.14 · PyTorch 2.6+ · torchvision 0.21+
 
 **Everything included:** PyTorch, timm, PyTorch Lightning, torchmetrics, albumentations, and more.
 
@@ -355,17 +357,25 @@ viz.compare_methods(image, {
 ## Model Export
 
 ```python
-from autotimm import ImageClassifier, export_to_torchscript, export_to_onnx
+from autotimm import (
+    ImageClassifier,
+    export_to_onnx,
+    export_to_torchscript,
+    load_onnx,
+    load_torchscript,
+)
 import torch
 
-model = ImageClassifier.load_from_checkpoint("model.ckpt")
+model = ImageClassifier.load_from_checkpoint("model.ckpt", compile_model=False)
 example_input = torch.randn(1, 3, 224, 224)
 
-# TorchScript
+# TorchScript (cross-version compatible, including PyTorch 2.16+)
 export_to_torchscript(model, "model.pt", example_input=example_input)
+ts_model = load_torchscript("model.pt")
 
-# ONNX
+# ONNX (recommended — uses dynamic_shapes automatically on modern PyTorch)
 export_to_onnx(model, "model.onnx", example_input=example_input)
+onnx_session = load_onnx("model.onnx")
 ```
 
 | Format | Use Case | Runtimes |

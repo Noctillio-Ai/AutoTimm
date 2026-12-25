@@ -86,7 +86,7 @@ with torch.inference_mode():
 
 - Always set model to evaluation mode (`model.eval()`) before exporting
 - The `trace` method is more reliable than `script` for most models
-- Exported models can be loaded with `torch.jit.load()` without AutoTimm dependency
+- Load exported models with `load_torchscript()` for cross-version compatibility (including PyTorch 2.16+, where top-level `torch.jit.load` was removed; on PyTorch < 2.16 `torch.jit.load()` also works without AutoTimm)
 - PyTorch Lightning modules are automatically handled
 
 ---
@@ -137,8 +137,8 @@ with torch.inference_mode():
 
 **Notes:**
 
-- No AutoTimm dependency required for loading
-- Alternatively, use `torch.jit.load()` directly
+- Works across PyTorch 2.6+ (including PyTorch 2.16+, where top-level `torch.jit.load` was removed)
+- On PyTorch < 2.16, `torch.jit.load()` can also be used directly without AutoTimm
 - Always set to eval mode before inference
 
 ---
@@ -310,7 +310,7 @@ Export a PyTorch model to ONNX format for cross-platform deployment.
 
 - **opset_version** (`int`, optional) - ONNX opset version to use. Higher versions support more operations. Default: `17`.
 
-- **dynamic_axes** (`dict[str, dict[int, str]] | None`, optional) - Specification for dynamic axes. If `None`, batch dimension (axis 0) is made dynamic for all inputs and outputs. Default: `None`.
+- **dynamic_axes** (`dict[str, dict[int, str]] | None`, optional) - Specification for dynamic axes. If `None`, batch dimension (axis 0) is made dynamic automatically (using `dynamic_shapes` on PyTorch versions where the dynamo ONNX exporter is enabled by default, or `dynamic_axes` on older versions). Default: `None`.
 
 - **input_names** (`list[str] | None`, optional) - Names for input tensors. Default: `["input"]`.
 
@@ -797,15 +797,13 @@ with torch.inference_mode():
 ### Python Inference
 
 ```python
+from autotimm import load_torchscript
 import torch
 
-# Load model (no AutoTimm required)
-model = torch.jit.load("model.pt")
-model.eval()
-
-# Set device
+# Load model (works across PyTorch 2.6+, including PyTorch 2.16+)
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-model = model.to(device)
+model = load_torchscript("model.pt", device=device)
+model.eval()
 
 # Run inference
 with torch.inference_mode():
@@ -875,9 +873,9 @@ python -m autotimm.export.export_jit \
 
 **Notes:**
 
-- Uses `torch.jit.trace` for broad compatibility across all task types
+- Uses TorchScript tracing (`torch.jit.trace`, with automatic PyTorch 2.16+ fallback) for broad compatibility across all task types
 - Automatically detects `image_size` from model `hparams` if saved during training
-- The exported `.pt` file can be loaded with `torch.jit.load()` without any AutoTimm dependency
+- The exported `.pt` file can be loaded with `load_torchscript()` across all supported PyTorch versions (or `torch.jit.load()` on PyTorch < 2.16)
 - Used by NightFlow's Netron integration to visualize model architectures from completed runs
 
 **Example — Export and load:**
@@ -885,6 +883,7 @@ python -m autotimm.export.export_jit \
 ```python
 import subprocess
 import torch
+from autotimm import load_torchscript
 
 # Export via CLI
 subprocess.run([
@@ -894,8 +893,8 @@ subprocess.run([
     "--task-class", "ImageClassifier",
 ])
 
-# Load without AutoTimm
-model = torch.jit.load("model.pt")
+# Load exported model
+model = load_torchscript("model.pt")
 model.eval()
 with torch.inference_mode():
     output = model(torch.randn(1, 3, 224, 224))

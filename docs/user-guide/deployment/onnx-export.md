@@ -382,9 +382,9 @@ pip install onnx onnxruntime onnxscript
 is_valid = validate_onnx_export(model, "model.onnx", example_input, rtol=1e-3, atol=1e-3)
 ```
 
-**4. Dynamic axes warning**
+**4. Dynamic axes vs `dynamic_shapes`**
 
-The warning about `dynamic_axes` being deprecated in favor of `dynamic_shapes` is harmless and can be ignored. AutoTimm handles this internally.
+When `dynamic_axes=None` (the default), AutoTimm automatically uses `dynamic_shapes` with PyTorch's dynamo ONNX exporter to make the batch dimension dynamic without triggering `dynamic_axes` deprecation warnings. Explicit `dynamic_axes` dictionaries remain supported for custom axis configurations.
 
 ## Limitations
 
