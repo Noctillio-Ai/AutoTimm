@@ -58,15 +58,18 @@ export_to_torchscript(
 ### Loading and Inference
 
 ```python
+from autotimm import load_torchscript
 import torch
 
-# Load model (no AutoTimm dependency needed)
-model = torch.jit.load("model.pt")
+# Load model (works across PyTorch 2.6+, including PyTorch 2.16+)
+model = load_torchscript("model.pt")
 model.eval()
 
 with torch.inference_mode():
     output = model(input_tensor)
 ```
+
+> On PyTorch < 2.16, exported `.pt` files can also be loaded directly with `torch.jit.load("model.pt")` without AutoTimm installed.
 
 :material-book-open: **[Complete TorchScript Export Guide](torchscript-export.md)** - Detailed documentation including trace vs script modes, optimization, and troubleshooting.
 
@@ -329,8 +332,8 @@ CMD ["python3", "app.py"]
 
 ```txt
 # requirements.txt
-torch>=2.0.0
-torchvision>=0.15.0
+torch>=2.6.0
+torchvision>=0.21.0
 onnxruntime>=1.15.0  # For ONNX models
 fastapi>=0.100.0
 uvicorn>=0.23.0

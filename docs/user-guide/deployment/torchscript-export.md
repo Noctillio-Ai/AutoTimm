@@ -43,15 +43,18 @@ model.to_torchscript("model.pt")
 ### Load and Use
 
 ```python
+from autotimm import load_torchscript
 import torch
 
-# No AutoTimm dependency needed!
-model = torch.jit.load("model.pt")
+model = load_torchscript("model.pt")
 model.eval()
 
 with torch.inference_mode():
     output = model(image)
 ```
+
+!!! note "PyTorch 2.16+ compatibility"
+    PyTorch 2.16 removed `trace`, `script`, `save`, `load`, and `optimize_for_inference` from the top-level `torch.jit` namespace. AutoTimm's `export_to_torchscript()` and `load_torchscript()` automatically resolve the internal TorchScript APIs so exports continue working across PyTorch 2.6 through 2.16+. For new production deployments (especially on Python 3.14+), consider [ONNX Export](onnx-export.md).
 
 ## CLI Export
 
@@ -221,7 +224,7 @@ example_input = torch.randn(8, 3, 224, 224)
 export_to_torchscript(model, "batch_model.pt", example_input)
 
 # Can still use with different batch sizes at inference
-model = torch.jit.load("batch_model.pt")
+model = load_torchscript("batch_model.pt")
 output = model(torch.randn(16, 3, 224, 224))  # Works!
 ```
 
@@ -307,19 +310,19 @@ model.to_torchscript("yolox.pt", example_input=example_input)
 ### Loading in Python
 
 ```python
+from autotimm import load_torchscript
 import torch
 
-# Load model
-model = torch.jit.load("model.pt")
+# Load model (works on PyTorch 2.6+ including 2.16+)
+model = load_torchscript("model.pt", device="cuda")  # or "cpu"
 model.eval()
-
-# Set device
-model = model.to("cuda")  # or "cpu"
 
 # Run inference
 with torch.inference_mode():
     output = model(image)
 ```
+
+> On PyTorch < 2.16, exported `.pt` files can also be loaded directly with `torch.jit.load("model.pt")` without AutoTimm installed.
 
 ### C++ Deployment
 
@@ -397,7 +400,7 @@ Always validate exported model:
 ```python
 # Compare outputs
 original_out = model(test_input)
-scripted_out = torch.jit.load("model.pt")(test_input)
+scripted_out = load_torchscript("model.pt")(test_input)
 
 assert torch.allclose(original_out, scripted_out, rtol=1e-5)
 ```

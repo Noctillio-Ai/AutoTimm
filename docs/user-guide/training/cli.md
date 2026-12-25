@@ -318,7 +318,7 @@ python -m autotimm.export.export_jit \
     --task-class ImageClassifier
 ```
 
-The exported `.pt` file can be loaded with `torch.jit.load()` without any AutoTimm dependency. Input size is auto-detected from model hparams when available.
+The exported `.pt` file can be loaded with `autotimm.load_torchscript()` across all supported PyTorch versions (or `torch.jit.load()` on PyTorch < 2.16). Input size is auto-detected from model hparams when available.
 
 ### Run Model Interpretation
 

@@ -124,7 +124,7 @@ def test_export_to_torchscript_trace(simple_classifier, tmp_path):
     assert save_path.exists()
 
     # Check model can be loaded
-    loaded_model = torch.jit.load(str(save_path))
+    loaded_model = load_torchscript(save_path)
     assert loaded_model is not None
 
     # Check inference works
@@ -153,7 +153,7 @@ def test_export_to_torchscript_script(simple_classifier, tmp_path):
     assert save_path.exists()
 
     # Check model can be loaded
-    loaded_model = torch.jit.load(str(save_path))
+    loaded_model = load_torchscript(save_path)
 
     # Check inference works
     example_input = torch.randn(1, 3, 224, 224)
@@ -222,7 +222,7 @@ def test_model_to_torchscript_method(tmp_path):
     assert save_path.exists()
 
     # Check model can be loaded
-    loaded = torch.jit.load(str(save_path))
+    loaded = load_torchscript(save_path)
 
     # Test inference
     example_input = torch.randn(1, 3, 224, 224)

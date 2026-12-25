@@ -8,6 +8,8 @@ production inference across multiple runtimes and platforms.
 from __future__ import annotations
 
 import contextlib
+import importlib
+import inspect
 import warnings
 from pathlib import Path
 from typing import Any
@@ -41,6 +43,42 @@ def _check_onnx_deps() -> None:
             "ONNX export requires 'onnx' and 'onnxruntime' packages. "
             "Install them with: pip install onnx onnxruntime"
         )
+
+
+def _get_jit_fn(name: str, fallback_module: str) -> Any:
+    """Resolve a TorchScript API from ``torch.jit`` with PyTorch 2.16+ fallback.
+
+    PyTorch 2.16 removed ``trace``, ``script``, ``save``, ``load``, and
+    ``optimize_for_inference`` from the top-level ``torch.jit`` namespace while
+    keeping their implementations in internal submodules.
+    """
+    fn = getattr(torch.jit, name, None)
+    if fn is not None:
+        return fn
+
+    mod = importlib.import_module(fallback_module)
+    fn = getattr(mod, name, None)
+    if fn is None:
+        raise RuntimeError(
+            f"torch.jit.{name} is not available in PyTorch {torch.__version__}."
+        )
+    return fn
+
+
+def _onnx_uses_dynamo_default() -> bool:
+    """Return True when ``torch.onnx.export`` defaults to the dynamo exporter."""
+    try:
+        sig = inspect.signature(torch.onnx.export)
+    except (TypeError, ValueError):
+        return False
+    dynamo_param = sig.parameters.get("dynamo")
+    return (
+        dynamo_param is not None
+        and dynamo_param.default is True
+        and "dynamic_shapes" in sig.parameters
+        and hasattr(torch, "export")
+        and hasattr(torch.export, "Dim")
+    )
 
 
 @contextlib.contextmanager
@@ -267,12 +305,14 @@ def export_to_torchscript(
                         "Provide a sample input tensor with the expected shape."
                     )
 
+                jit_trace = _get_jit_fn("trace", "torch.jit._trace")
                 with torch.inference_mode():
-                    scripted_model = torch.jit.trace(model_to_export, example_input)
+                    scripted_model = jit_trace(model_to_export, example_input)
 
             elif method == "script":
                 # Note: scripting is less reliable for complex models
-                scripted_model = torch.jit.script(model_to_export)
+                jit_script = _get_jit_fn("script", "torch.jit._script")
+                scripted_model = jit_script(model_to_export)
 
             else:
                 raise ValueError(f"Unknown method: {method}. Use 'trace' or 'script'.")
@@ -280,12 +320,16 @@ def export_to_torchscript(
         # Save the model before optimization (optimize_for_inference can produce
         # frozen modules that fail to deserialize with torch.jit.load)
         save_path.parent.mkdir(parents=True, exist_ok=True)
-        torch.jit.save(scripted_model, str(save_path))
+        jit_save = _get_jit_fn("save", "torch.jit._serialization")
+        jit_save(scripted_model, str(save_path))
 
         # Optimize for inference (in-memory only)
         if optimize:
             try:
-                scripted_model = torch.jit.optimize_for_inference(scripted_model)
+                jit_optimize = _get_jit_fn(
+                    "optimize_for_inference", "torch.jit._freeze"
+                )
+                scripted_model = jit_optimize(scripted_model)
             except RuntimeError as e:
                 warnings.warn(
                     f"torch.jit.optimize_for_inference failed: {e}. "
@@ -334,7 +378,8 @@ def load_torchscript(
         >>> with torch.no_grad():
         ...     output = model(torch.randn(1, 3, 224, 224).cuda())
     """
-    model = torch.jit.load(str(path), map_location=device)
+    jit_load = _get_jit_fn("load", "torch.jit._serialization")
+    model = jit_load(str(path), map_location=device)
     model.eval()
     return model
 
@@ -520,8 +565,10 @@ def export_to_onnx(
         else:
             output_names = ["output"]
 
-    # Auto-generate dynamic_axes for batch dimension if not provided
-    if dynamic_axes is None:
+    use_dynamo_shapes = dynamic_axes is None and _onnx_uses_dynamo_default()
+
+    # Auto-generate dynamic_axes for batch dimension on legacy torch.onnx.export
+    if dynamic_axes is None and not use_dynamo_shapes:
         dynamic_axes = {name: {0: "batch_size"} for name in input_names}
         for name in output_names:
             dynamic_axes[name] = {0: "batch_size"}
@@ -531,6 +578,12 @@ def export_to_onnx(
     model.eval()
 
     try:
+        if example_input is None:
+            raise ValueError(
+                "example_input is required for ONNX export. "
+                "Provide a sample input tensor with the expected shape."
+            )
+
         with _lightning_export_mode(model):
             if detection_wrapper is not None:
                 model_to_export = detection_wrapper
@@ -543,15 +596,34 @@ def export_to_onnx(
 
             save_path.parent.mkdir(parents=True, exist_ok=True)
 
-            torch.onnx.export(
-                model_to_export,
-                example_input,
-                str(save_path),
-                opset_version=opset_version,
-                input_names=input_names,
-                output_names=output_names,
-                dynamic_axes=dynamic_axes,
-            )
+            if use_dynamo_shapes:
+                batch_dim = torch.export.Dim("batch_size")
+                if isinstance(example_input, (tuple, list)):
+                    export_args = tuple(example_input)
+                    dynamic_shapes = tuple({0: batch_dim} for _ in export_args)
+                else:
+                    export_args = (example_input,)
+                    dynamic_shapes = ({0: batch_dim},)
+
+                torch.onnx.export(
+                    model_to_export,
+                    export_args,
+                    str(save_path),
+                    opset_version=opset_version,
+                    input_names=input_names,
+                    output_names=output_names,
+                    dynamic_shapes=dynamic_shapes,
+                )
+            else:
+                torch.onnx.export(
+                    model_to_export,
+                    example_input,
+                    str(save_path),
+                    opset_version=opset_version,
+                    input_names=input_names,
+                    output_names=output_names,
+                    dynamic_axes=dynamic_axes,
+                )
 
         # Optional simplification
         if simplify:

@@ -1,14 +1,14 @@
 ---
 title: Installation Guide
-description: Install AutoTimm via pip or from source. Supports Python 3.10-3.13, PyTorch 2.0+, and optional GPU acceleration with CUDA.
+description: Install AutoTimm via pip or from source. Supports Python 3.10-3.14, PyTorch 2.6+, and optional GPU acceleration with CUDA.
 ---
 
 # Installation
 
 ## Requirements
 
-- Python 3.10-3.13
-- PyTorch 2.0+
+- Python 3.10-3.14
+- PyTorch 2.6+
 - CUDA (optional, for GPU training)
 
 ## Install from PyPI
@@ -23,8 +23,8 @@ This installs the core package with **all** vision task dependencies:
 
 **Core Dependencies:**
 
-- `torch>=2.0`
-- `torchvision>=0.15`
+- `torch>=2.6`
+- `torchvision>=0.21`
 - `timm>=1.0`
 - `pytorch-lightning>=2.0`
 - `torchmetrics>=1.0`
@@ -57,13 +57,19 @@ pip install autotimm[wandb]
 pip install autotimm[mlflow]
 ```
 
+#### ONNX Export
+
+```bash
+pip install autotimm[onnx]
+```
+
 #### Everything
 
 ```bash
 pip install autotimm[all]
 ```
 
-Includes all optional dependencies: tensorboard, mlflow, and wandb.
+Includes all optional dependencies: tensorboard, mlflow, wandb, and onnx.
 
 ## Development Installation
 
