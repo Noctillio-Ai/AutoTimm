@@ -7,7 +7,7 @@ https://github.com/Megvii-BaseDetection/YOLOX
 import math
 import warnings
 
-from torch.optim.lr_scheduler import _LRScheduler
+from torch.optim.lr_scheduler import LRScheduler
 
 
 def _fit_phases(
@@ -58,7 +58,7 @@ def _warmup_lr(base_lr: float, start: float, epoch: int, warmup_epochs: int) -> 
     return start + (base_lr - start) * (epoch + 1) / warmup_epochs
 
 
-class YOLOXLRScheduler(_LRScheduler):
+class YOLOXLRScheduler(LRScheduler):
     """YOLOX learning rate scheduler with warmup and cosine/linear decay.
 
     This scheduler implements the official YOLOX training strategy:
@@ -134,7 +134,7 @@ class YOLOXLRScheduler(_LRScheduler):
                 ]
 
 
-class YOLOXWarmupLR(_LRScheduler):
+class YOLOXWarmupLR(LRScheduler):
     """Simple warmup scheduler for YOLOX.
 
     Linearly increases learning rate from warmup_lr_start to base_lr

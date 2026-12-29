@@ -73,6 +73,7 @@ def test_detector_pretrained_path(tmp_path):
         num_classes=3,
         pretrained=str(path),
         compile_model=False,
+        deterministic=False,
     )
     assert torch.equal(
         model.backbone.dark5[0].conv.weight,

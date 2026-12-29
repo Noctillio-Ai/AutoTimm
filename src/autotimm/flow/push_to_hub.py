@@ -394,7 +394,11 @@ Trained with PyTorch Lightning + timm via AutoTimm.
                     hp = _sanitize_hparams(hp, _HPARAMS_SENSITIVE_KEYS)
                     hp_serializable = _tuples_to_lists(hp)
                     with tempfile.NamedTemporaryFile(
-                        mode="w", suffix=".yaml", delete=False, encoding="utf-8"
+                        mode="w",
+                        suffix=".yaml",
+                        delete=False,
+                        encoding="utf-8",
+                        newline="\n",
                     ) as _htmp:
                         _htmp_path = _htmp.name
                         yaml.safe_dump(
@@ -425,7 +429,11 @@ Trained with PyTorch Lightning + timm via AutoTimm.
                 )
 
             with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".md", delete=False, encoding="utf-8"
+                mode="w",
+                suffix=".md",
+                delete=False,
+                encoding="utf-8",
+                newline="\n",
             ) as tmp:
                 readme_path = tmp.name
                 tmp.write(model_card)

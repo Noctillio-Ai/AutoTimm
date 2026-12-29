@@ -51,7 +51,9 @@ def test_yolox_pafpn_forward():
 )
 def test_yolox_detector_init(model_name):
     """Test YOLOXDetector initialization for all variants."""
-    model = YOLOXDetector(model_name=model_name, num_classes=80, metrics=None)
+    model = YOLOXDetector(
+        model_name=model_name, num_classes=80, metrics=None, deterministic=False
+    )
 
     # Check components exist
     assert hasattr(model, "backbone")
@@ -61,7 +63,9 @@ def test_yolox_detector_init(model_name):
 
 def test_yolox_detector_forward():
     """Test YOLOXDetector forward pass."""
-    model = YOLOXDetector(model_name="yolox-s", num_classes=80, metrics=None)
+    model = YOLOXDetector(
+        model_name="yolox-s", num_classes=80, metrics=None, deterministic=False
+    )
     model.eval()
 
     x = torch.randn(2, 3, 640, 640)
@@ -87,7 +91,9 @@ def test_yolox_detector_forward():
 
 def test_yolox_detector_training_step():
     """Test YOLOXDetector training step."""
-    model = YOLOXDetector(model_name="yolox-s", num_classes=80, metrics=None)
+    model = YOLOXDetector(
+        model_name="yolox-s", num_classes=80, metrics=None, deterministic=False
+    )
 
     # Create dummy batch
     batch = {
@@ -114,7 +120,9 @@ def test_yolox_detector_training_step():
 
 def test_yolox_detector_validation_step():
     """Test YOLOXDetector validation step."""
-    model = YOLOXDetector(model_name="yolox-s", num_classes=80, metrics=None)
+    model = YOLOXDetector(
+        model_name="yolox-s", num_classes=80, metrics=None, deterministic=False
+    )
 
     # Create dummy batch
     batch = {
@@ -137,7 +145,9 @@ def test_yolox_detector_validation_step():
 
 def test_yolox_detector_predict():
     """Test YOLOXDetector inference."""
-    model = YOLOXDetector(model_name="yolox-s", num_classes=80, metrics=None)
+    model = YOLOXDetector(
+        model_name="yolox-s", num_classes=80, metrics=None, deterministic=False
+    )
     model.eval()
 
     images = torch.randn(2, 3, 640, 640)
@@ -170,7 +180,9 @@ def test_yolox_detector_output_channels():
     }
 
     for model_name, expected_channels in configs.items():
-        model = YOLOXDetector(model_name=model_name, num_classes=80, metrics=None)
+        model = YOLOXDetector(
+        model_name=model_name, num_classes=80, metrics=None, deterministic=False
+    )
 
         # Forward pass
         x = torch.randn(1, 3, 640, 640)
@@ -186,13 +198,18 @@ def test_yolox_detector_output_channels():
 def test_yolox_detector_invalid_model():
     """Test that invalid model name raises error."""
     with pytest.raises(ValueError, match="Unknown model"):
-        YOLOXDetector(model_name="invalid-model", num_classes=80)
+        YOLOXDetector(model_name="invalid-model", num_classes=80, deterministic=False)
 
 
 def test_yolox_detector_configure_optimizers():
     """Test optimizer configuration with official YOLOX settings."""
     model = YOLOXDetector(
-        model_name="yolox-s", num_classes=80, lr=0.01, metrics=None, total_epochs=300
+        model_name="yolox-s",
+        num_classes=80,
+        lr=0.01,
+        metrics=None,
+        total_epochs=300,
+        deterministic=False,
     )
 
     optimizer_config = model.configure_optimizers()
@@ -224,7 +241,9 @@ def test_yolox_detector_logs_val_map_by_default():
     """
     from unittest.mock import patch
 
-    model = YOLOXDetector(model_name="yolox-nano", num_classes=80, metrics=None)
+    model = YOLOXDetector(
+        model_name="yolox-nano", num_classes=80, metrics=None, deterministic=False
+    )
     model.eval()
     assert "mAP" in model.val_metrics
     assert "mAP" in model.test_metrics
