@@ -58,14 +58,16 @@ implementation 'org.pytorch:pytorch_android_torchvision:1.13.1'
 **Solutions:**
 
 ```python
-# 1. Use lower opset version
-torch.onnx.export(..., opset_version=11)
+from autotimm import export_to_onnx, export_to_torchscript
 
-# 2. Simplify model (remove custom ops)
+# 1. Use AutoTimm's export helper (auto-unwraps Lightning & torch.compile)
+export_to_onnx(model, "model.onnx", example_input, opset_version=14)
+
+# 2. Simplify model (requires onnx-simplifier)
+export_to_onnx(model, "model.onnx", example_input, simplify=True)
 
 # 3. Use TorchScript instead
-traced_model = torch.jit.trace(model, example_input)
-traced_model.save("model.pt")
+export_to_torchscript(model, "model.pt", example_input)
 ```
 
 ## Model Size Optimization
@@ -75,15 +77,17 @@ traced_model.save("model.pt")
 **Solutions:**
 
 ```python
-import autotimm as at  # recommended alias
-# 1. Use quantization
-from autotimm.export import quantize_dynamic
-quantize_dynamic("model.onnx", "model_quant.onnx")
+# 1. Use ONNX Runtime dynamic quantization
+from onnxruntime.quantization import QuantType, quantize_dynamic
+
+quantize_dynamic("model.onnx", "model_quantized.onnx", weight_type=QuantType.QUInt8)
 
 # 2. Use smaller backbone
-model = ImageClassifier(backbone="resnet34")  # Instead of resnet50
+from autotimm import ImageClassifier
 
-# 3. Use FP16 during export
+model = ImageClassifier(backbone="resnet34", num_classes=10)  # Instead of resnet50
+
+# 3. Use FP16 during inference / TensorRT conversion
 ```
 
 ## Related Issues

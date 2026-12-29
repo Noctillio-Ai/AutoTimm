@@ -5,6 +5,7 @@ Combines CSPDarknet backbone + YOLOXPAFPN neck + YOLOX decoupled head.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import datetime as _dt
 import getpass
 from typing import Any
@@ -21,10 +22,30 @@ from autotimm.heads import YOLOXHead
 from autotimm.losses import FocalLoss, GIoULoss
 from autotimm.models.csp_darknet import build_csp_darknet
 from autotimm.models.yolox_pafpn import build_yolox_pafpn
+from autotimm.tasks._utils import (
+    CompiledCheckpointMixin,
+    _apply_torch_compile,
+    _resolve_metrics_arg,
+    _sanitize_component_hparam,
+    _sanitize_hparam_kwargs,
+    _temporary_eval_mode,
+    _validate_compile_model,
+    _validate_finetuning_args,
+    build_param_groups,
+    create_optimizer,
+    create_scheduler,
+    default_metrics_for_task,
+)
+from autotimm.tasks.backbone_freeze_mixin import BackboneFreezeMixin
 from autotimm.tasks.preprocessing_mixin import PreprocessingMixin
 
 
-class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
+class YOLOXDetector(
+    PreprocessingMixin,
+    BackboneFreezeMixin,
+    CompiledCheckpointMixin,
+    pl.LightningModule,
+):
     """Official YOLOX object detector with CSPDarknet backbone.
 
     Complete YOLOX architecture following the official implementation:
@@ -48,16 +69,20 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
             Not available for ``"yolox-nano"``. Strongly recommended for
             small datasets: from scratch, YOLOX needs hundreds of epochs on
             COCO before mAP leaves 0. Default ``False``.
-        metrics: MetricManager or list of MetricConfig. Defaults to COCO
-            mAP (``MeanAveragePrecision``) on val and test, logged as
+        metrics: MetricManager, list of MetricConfig, ``"default"``, or ``None``.
+            Defaults to COCO mAP (``MeanAveragePrecision``) on val and test, logged as
             ``val/map``, ``val/map_50``, etc.
         logging_config: Optional LoggingConfig for enhanced logging
         transform_config: Optional TransformConfig for preprocessing
         lr: Learning rate
         weight_decay: Weight decay
-        optimizer: Optimizer name or dict
+        optimizer: Optimizer name (any ``torch.optim`` or ``timm.optim`` optimizer),
+            dict with ``"class"`` and ``"params"`` keys, an ``Optimizer`` subclass,
+            or a factory callable ``fn(params) -> Optimizer``.
         optimizer_kwargs: Additional optimizer kwargs
-        scheduler: Scheduler name or dict
+        scheduler: Scheduler name (``"yolox"``, built-in, or any
+            ``torch.optim.lr_scheduler`` / ``timm.scheduler`` class name), dict,
+            scheduler class, factory callable, or ``None``.
         scheduler_kwargs: Additional scheduler kwargs
         focal_alpha: Alpha for focal loss
         focal_gamma: Gamma for focal loss
@@ -66,8 +91,10 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
         score_thresh: Score threshold for inference
         nms_thresh: NMS IoU threshold
         max_detections_per_image: Max detections per image
-        compile_model: If ``True`` (default), apply ``torch.compile()`` to the backbone, neck, and head
-            for faster inference and training. Requires PyTorch 2.0+.
+        compile_model: Whether to apply ``torch.compile()`` to the backbone, neck, and head.
+            Accepts ``True`` (default), ``False``, or ``"auto"`` (compile when
+            supported, silently skip on MPS/Windows or on compile errors).
+            Requires PyTorch 2.0+.
         compile_kwargs: Optional dict of kwargs to pass to ``torch.compile()``.
             Common options: ``mode`` (``"default"``, ``"reduce-overhead"``, ``"max-autotune"``),
             ``fullgraph`` (``True``/``False``), ``dynamic`` (``True``/``False``).
@@ -75,6 +102,16 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
             Default is ``42`` for reproducible results.
         deterministic: If ``True`` (default), enables deterministic algorithms in PyTorch for full
             reproducibility (may impact performance). Set to ``False`` for faster training.
+        freeze_backbone: If ``True``, the CSPDarknet backbone is frozen
+            (``requires_grad=False`` and kept in eval mode) so only the neck and
+            head are trained. Can be toggled later via ``model.unfreeze_backbone()``
+            or ``model.freeze_backbone = True/False``.
+        backbone_lr_mult: Learning rate multiplier applied to backbone parameters
+            relative to ``lr`` (default ``1.0``). Must be ``> 0``.
+        layer_decay: Optional layer-wise learning rate decay factor in ``(0.0, 1.0]``
+            for progressive decay from top stages to stem (default ``None``).
+        warmup_start_factor: Initial LR multiplier at the start of linear warmup
+            in ``(0.0, 1.0]`` for non-``"yolox"`` schedulers (default ``0.01``).
 
     Example:
         >>> from autotimm import YOLOXDetector, DetectionDataModule, AutoTrainer
@@ -101,17 +138,24 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
         model_name: str = "yolox-s",
         num_classes: int = 80,
         pretrained: bool | str = False,
-        metrics: MetricManager | list[MetricConfig] | None = None,
+        metrics: MetricManager | list[MetricConfig] | str | None = None,
         logging_config: LoggingConfig | None = None,
         transform_config: TransformConfig | None = None,
         lr: float = 0.01,
         weight_decay: float = 5e-4,
-        optimizer: str | dict[str, Any] = "sgd",
+        optimizer: (
+            str
+            | dict[str, Any]
+            | type[torch.optim.Optimizer]
+            | Callable[..., torch.optim.Optimizer]
+        ) = "sgd",
         optimizer_kwargs: dict[str, Any] | None = None,
-        scheduler: str | dict[str, Any] | None = "yolox",
+        scheduler: (
+            str | dict[str, Any] | type[Any] | Callable[..., Any] | None
+        ) = "yolox",
         scheduler_kwargs: dict[str, Any] | None = None,
         total_epochs: int = 300,
-        warmup_epochs: int = 5,
+        warmup_epochs: int | None = None,
         no_aug_epochs: int = 15,
         focal_alpha: float = 0.25,
         focal_gamma: float = 2.0,
@@ -120,11 +164,30 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
         score_thresh: float = 0.01,
         nms_thresh: float = 0.65,
         max_detections_per_image: int = 100,
-        compile_model: bool = True,
+        compile_model: bool | str = True,
         compile_kwargs: dict[str, Any] | None = None,
         seed: int | None = None,
         deterministic: bool = True,
+        freeze_backbone: bool = False,
+        backbone_lr_mult: float = 1.0,
+        layer_decay: float | None = None,
+        warmup_start_factor: float = 0.01,
     ):
+        if warmup_epochs is None:
+            warmup_epochs = (
+                5
+                if isinstance(scheduler, str) and scheduler.strip().lower() == "yolox"
+                else 0
+            )
+
+        _validate_compile_model(compile_model)
+        _validate_finetuning_args(
+            backbone_lr_mult=backbone_lr_mult,
+            layer_decay=layer_decay,
+            warmup_epochs=warmup_epochs,
+            warmup_start_factor=warmup_start_factor,
+        )
+
         # Seed for reproducibility
         if seed is not None:
             seed_everything(seed, deterministic=deterministic)
@@ -136,6 +199,15 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
                 "Set a seed value to enable deterministic behavior.",
                 stacklevel=2,
             )
+
+        optimizer_input = optimizer
+        optimizer_kwargs_input = optimizer_kwargs
+        scheduler_input = scheduler
+        scheduler_kwargs_input = scheduler_kwargs
+        optimizer = _sanitize_component_hparam(optimizer, default="sgd")
+        optimizer_kwargs = _sanitize_hparam_kwargs(optimizer_kwargs)
+        scheduler = _sanitize_component_hparam(scheduler, default=None)
+        scheduler_kwargs = _sanitize_hparam_kwargs(scheduler_kwargs)
 
         super().__init__()
         self.save_hyperparameters(
@@ -154,13 +226,16 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
         self.num_classes = num_classes
         self._lr = lr
         self._weight_decay = weight_decay
-        self._optimizer = optimizer
-        self._optimizer_kwargs = optimizer_kwargs or {}
-        self._scheduler = scheduler
-        self._scheduler_kwargs = scheduler_kwargs or {}
+        self._optimizer = optimizer_input
+        self._optimizer_kwargs = optimizer_kwargs_input or {}
+        self._scheduler = scheduler_input
+        self._scheduler_kwargs = scheduler_kwargs_input or {}
         self._total_epochs = total_epochs
         self._warmup_epochs = warmup_epochs
+        self._warmup_start_factor = warmup_start_factor
         self._no_aug_epochs = no_aug_epochs
+        self._backbone_lr_mult = backbone_lr_mult
+        self._layer_decay = layer_decay
 
         self.score_thresh = score_thresh
         self.nms_thresh = nms_thresh
@@ -199,17 +274,9 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
 
         # Metrics. Default to COCO mAP so ``val/map`` (the default checkpoint
         # and early-stopping monitor) is always logged.
+        metrics = _resolve_metrics_arg(metrics, "detection")
         if metrics is None:
-            metrics = [
-                MetricConfig(
-                    name="mAP",
-                    backend="torchmetrics",
-                    metric_class="MeanAveragePrecision",
-                    params={"box_format": "xyxy", "iou_type": "bbox"},
-                    stages=["val", "test"],
-                    prog_bar=True,
-                ),
-            ]
+            metrics = default_metrics_for_task("detection")
         if isinstance(metrics, list):
             self._metric_manager = MetricManager(
                 configs=metrics, num_classes=num_classes
@@ -226,50 +293,22 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
             log_gradient_norm=False,
         )
 
+        # Freeze backbone (requires_grad=False + kept in eval mode) to preserve
+        # pretrained weights and avoid catastrophic forgetting.
+        self.set_backbone_frozen(freeze_backbone)
+
         # Apply torch.compile for optimization (PyTorch 2.0+)
-        # Skip on MPS — the inductor backend generates invalid Metal shaders.
-        # Skip on Windows — the inductor backend requires cl.exe (MSVC) which
-        # is typically unavailable; compilation is deferred so the try/except
-        # at init time cannot catch the error.
-        import sys as _sys
-
-        _mps_available = (
-            hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+        compiled = _apply_torch_compile(
+            {"backbone": self.backbone, "neck": self.neck, "head": self.head},
+            compile_model=compile_model,
+            compile_kwargs=compile_kwargs,
         )
-        _skip_compile = _mps_available or _sys.platform == "win32"
-        if compile_model and not _skip_compile:
-            try:
-                compile_opts = compile_kwargs or {}
-                self.backbone = torch.compile(self.backbone, **compile_opts)
-                self.neck = torch.compile(self.neck, **compile_opts)
-                self.head = torch.compile(self.head, **compile_opts)
-            except Exception as e:
-                import warnings
-
-                warnings.warn(
-                    f"torch.compile failed: {e}. Continuing without compilation. "
-                    f"Ensure you have PyTorch 2.0+ for compile support.",
-                    stacklevel=2,
-                )
-        elif compile_kwargs is not None:
-            import warnings
-
-            warnings.warn(
-                "compile_kwargs is ignored when compile_model=False.",
-                stacklevel=2,
-            )
+        self.backbone = compiled["backbone"]
+        self.neck = compiled["neck"]
+        self.head = compiled["head"]
 
         # Setup transforms
         self._setup_transforms(transform_config, task="detection")
-
-    def on_fit_start(self) -> None:
-        """Capture batch_size from the datamodule when training begins."""
-        if (
-            self.trainer is not None
-            and self.trainer.datamodule is not None
-            and hasattr(self.trainer.datamodule, "batch_size")
-        ):
-            self.hparams["batch_size"] = self.trainer.datamodule.batch_size
 
     def forward(
         self, images: torch.Tensor
@@ -440,7 +479,9 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
             areas_expanded = areas_expanded.masked_fill(~is_valid, float("inf"))
 
             min_area_inds = areas_expanded.argmin(dim=1)
-            assigned_boxes = ltrb[torch.arange(len(points_flat)), min_area_inds]
+            assigned_boxes = ltrb[
+                torch.arange(len(points_flat), device=device), min_area_inds
+            ]
             assigned_labels = labels[min_area_inds]
 
             # Reshape back to spatial dimensions
@@ -471,103 +512,129 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
             _ltrb_to_relative_boxes(target_ltrb),
         )
 
-    def predict(self, images: torch.Tensor) -> list[dict[str, torch.Tensor]]:
-        """Run inference and return detections with NMS."""
-        cls_outputs, reg_outputs = self(images)
+    def predict(self, images: Any) -> list[dict[str, torch.Tensor]]:
+        """Run inference and return detections with NMS.
 
-        batch_size = images.shape[0]
-        img_h, img_w = images.shape[-2:]
-        device = images.device
+        Args:
+            images: Input tensor ``[B, 3, H, W]`` (or ``[3, H, W]``), PIL Image,
+                numpy array, image path (``str`` / ``Path``), or a sequence thereof.
 
-        all_detections = []
+        Returns:
+            List of dicts per image with ``'boxes'``, ``'scores'``, and ``'labels'``.
+        """
+        tensor = self._prepare_predict_tensor(images)
+        with _temporary_eval_mode(self), torch.inference_mode():
+            cls_outputs, reg_outputs = self(tensor)
 
-        for b in range(batch_size):
-            all_boxes = []
-            all_scores = []
-            all_labels = []
+            batch_size = tensor.shape[0]
+            img_h, img_w = tensor.shape[-2:]
+            device = tensor.device
 
-            for level_idx, (cls_out, reg_out) in enumerate(
-                zip(cls_outputs, reg_outputs)
-            ):
-                stride = self.strides[level_idx]
-                feat_h, feat_w = cls_out.shape[-2:]
+            all_detections = []
 
-                cls_logits = cls_out[b]
-                reg_pred = reg_out[b]
+            for b in range(batch_size):
+                all_boxes = []
+                all_scores = []
+                all_labels = []
 
-                # Generate grid
-                grid_y, grid_x = torch.meshgrid(
-                    torch.arange(feat_h, device=device, dtype=torch.float32),
-                    torch.arange(feat_w, device=device, dtype=torch.float32),
-                    indexing="ij",
-                )
-                points_x = (grid_x + 0.5) * stride
-                points_y = (grid_y + 0.5) * stride
+                for level_idx, (cls_out, reg_out) in enumerate(
+                    zip(cls_outputs, reg_outputs)
+                ):
+                    stride = self.strides[level_idx]
+                    feat_h, feat_w = cls_out.shape[-2:]
 
-                # Flatten
-                cls_logits = cls_logits.permute(1, 2, 0).reshape(-1, self.num_classes)
-                reg_pred = reg_pred.permute(1, 2, 0).reshape(-1, 4)
-                points_x = points_x.reshape(-1)
-                points_y = points_y.reshape(-1)
+                    cls_logits = cls_out[b]
+                    reg_pred = reg_out[b]
 
-                # YOLOX uses classification scores only (no centerness)
-                scores = cls_logits.sigmoid()
-                max_scores, class_ids = scores.max(dim=-1)
-
-                # Filter by threshold
-                keep = max_scores > self.score_thresh
-                if not keep.any():
-                    continue
-
-                max_scores = max_scores[keep]
-                class_ids = class_ids[keep]
-                reg_pred = reg_pred[keep]
-                points_x = points_x[keep]
-                points_y = points_y[keep]
-
-                # Convert LTRB to xyxy
-                left, top, right, bottom = reg_pred.unbind(dim=-1)
-                x1 = (points_x - left).clamp(min=0, max=img_w)
-                y1 = (points_y - top).clamp(min=0, max=img_h)
-                x2 = (points_x + right).clamp(min=0, max=img_w)
-                y2 = (points_y + bottom).clamp(min=0, max=img_h)
-
-                boxes = torch.stack([x1, y1, x2, y2], dim=-1)
-                all_boxes.append(boxes)
-                all_scores.append(max_scores)
-                all_labels.append(class_ids)
-
-            # Concatenate all levels
-            if len(all_boxes) > 0:
-                boxes = torch.cat(all_boxes, dim=0)
-                scores = torch.cat(all_scores, dim=0)
-                labels = torch.cat(all_labels, dim=0)
-
-                # NMS per class
-                keep_indices = []
-                for c in labels.unique():
-                    class_mask = labels == c
-                    class_boxes = boxes[class_mask]
-                    class_scores = scores[class_mask]
-                    class_keep = ops.nms(class_boxes, class_scores, self.nms_thresh)
-                    keep_indices.append(torch.where(class_mask)[0][class_keep])
-
-                if keep_indices:
-                    keep_indices = torch.cat(keep_indices)
-                    boxes = boxes[keep_indices]
-                    scores = scores[keep_indices]
-                    labels = labels[keep_indices]
-
-                    # Limit detections
-                    if len(scores) > self.max_detections_per_image:
-                        top_k = scores.topk(self.max_detections_per_image)[1]
-                        boxes = boxes[top_k]
-                        scores = scores[top_k]
-                        labels = labels[top_k]
-
-                    all_detections.append(
-                        {"boxes": boxes, "scores": scores, "labels": labels}
+                    # Generate grid
+                    grid_y, grid_x = torch.meshgrid(
+                        torch.arange(feat_h, device=device, dtype=torch.float32),
+                        torch.arange(feat_w, device=device, dtype=torch.float32),
+                        indexing="ij",
                     )
+                    points_x = (grid_x + 0.5) * stride
+                    points_y = (grid_y + 0.5) * stride
+
+                    # Flatten
+                    cls_logits = cls_logits.permute(1, 2, 0).reshape(
+                        -1, self.num_classes
+                    )
+                    reg_pred = reg_pred.permute(1, 2, 0).reshape(-1, 4)
+                    points_x = points_x.reshape(-1)
+                    points_y = points_y.reshape(-1)
+
+                    # YOLOX uses classification scores only (no centerness)
+                    scores = cls_logits.sigmoid()
+                    max_scores, class_ids = scores.max(dim=-1)
+
+                    # Filter by threshold
+                    keep = max_scores > self.score_thresh
+                    if not keep.any():
+                        continue
+
+                    max_scores = max_scores[keep]
+                    class_ids = class_ids[keep]
+                    reg_pred = reg_pred[keep]
+                    points_x = points_x[keep]
+                    points_y = points_y[keep]
+
+                    # Convert LTRB to xyxy
+                    left, top, right, bottom = reg_pred.unbind(dim=-1)
+                    x1 = (points_x - left).clamp(min=0, max=img_w)
+                    y1 = (points_y - top).clamp(min=0, max=img_h)
+                    x2 = (points_x + right).clamp(min=0, max=img_w)
+                    y2 = (points_y + bottom).clamp(min=0, max=img_h)
+
+                    boxes = torch.stack([x1, y1, x2, y2], dim=-1)
+                    all_boxes.append(boxes)
+                    all_scores.append(max_scores)
+                    all_labels.append(class_ids)
+
+                # Concatenate all levels
+                if len(all_boxes) > 0:
+                    boxes = torch.cat(all_boxes, dim=0)
+                    scores = torch.cat(all_scores, dim=0)
+                    labels = torch.cat(all_labels, dim=0)
+
+                    # NMS per class (cast to float32 for fp16/bf16 stability)
+                    keep_indices = []
+                    for c in labels.unique():
+                        class_mask = labels == c
+                        class_boxes = boxes[class_mask]
+                        class_scores = scores[class_mask]
+                        class_keep = ops.nms(
+                            class_boxes.float(),
+                            class_scores.float(),
+                            self.nms_thresh,
+                        )
+                        keep_indices.append(torch.where(class_mask)[0][class_keep])
+
+                    if keep_indices:
+                        keep_indices = torch.cat(keep_indices)
+                        boxes = boxes[keep_indices]
+                        scores = scores[keep_indices]
+                        labels = labels[keep_indices]
+
+                        # Limit detections
+                        if len(scores) > self.max_detections_per_image:
+                            top_k = scores.topk(self.max_detections_per_image)[1]
+                            boxes = boxes[top_k]
+                            scores = scores[top_k]
+                            labels = labels[top_k]
+
+                        all_detections.append(
+                            {"boxes": boxes, "scores": scores, "labels": labels}
+                        )
+                    else:
+                        all_detections.append(
+                            {
+                                "boxes": torch.empty(0, 4, device=device),
+                                "scores": torch.empty(0, device=device),
+                                "labels": torch.empty(
+                                    0, dtype=torch.long, device=device
+                                ),
+                            }
+                        )
                 else:
                     all_detections.append(
                         {
@@ -576,16 +643,8 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
                             "labels": torch.empty(0, dtype=torch.long, device=device),
                         }
                     )
-            else:
-                all_detections.append(
-                    {
-                        "boxes": torch.empty(0, 4, device=device),
-                        "scores": torch.empty(0, device=device),
-                        "labels": torch.empty(0, dtype=torch.long, device=device),
-                    }
-                )
 
-        return all_detections
+            return all_detections
 
     def validation_step(self, batch: dict[str, Any], batch_idx: int) -> None:
         """Validation step."""
@@ -602,7 +661,10 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
 
     def on_validation_epoch_end(self) -> None:
         """Log validation metrics."""
-        is_sanity = getattr(self.trainer, "sanity_checking", False)
+        try:
+            is_sanity = getattr(self.trainer, "sanity_checking", False)
+        except RuntimeError:
+            is_sanity = False
         prefix = "sanity_val" if is_sanity else "val"
         self._log_metrics(self.val_metrics, prefix)
 
@@ -672,7 +734,7 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
         from autotimm.export import export_to_onnx
 
         if example_input is None:
-            example_input = torch.randn(1, 3, 640, 640)
+            example_input = torch.randn(1, 3, 640, 640, device=self.device)
 
         if save_path is None:
             import tempfile
@@ -691,108 +753,65 @@ class YOLOXDetector(PreprocessingMixin, pl.LightningModule):
     def configure_optimizers(self) -> dict:
         """Configure optimizer and scheduler.
 
-        Uses official YOLOX optimizer and scheduler settings:
+        Uses official YOLOX optimizer and scheduler settings by default:
         - Optimizer: SGD with momentum=0.9, nesterov=True
         - Scheduler: Warmup (5 epochs) + Cosine/Linear decay
         """
-        from autotimm.models.yolox_scheduler import YOLOXLRScheduler
+        dict_params = (
+            self._optimizer.get("params", {})
+            if isinstance(self._optimizer, dict)
+            else {}
+        )
+        base_lr = dict_params.get("lr", self._optimizer_kwargs.get("lr", self._lr))
+        weight_decay = dict_params.get(
+            "weight_decay",
+            self._optimizer_kwargs.get("weight_decay", self._weight_decay),
+        )
+        params = build_param_groups(
+            self,
+            base_lr=base_lr,
+            weight_decay=weight_decay,
+            backbone_lr_mult=self._backbone_lr_mult,
+            layer_decay=self._layer_decay,
+        )
 
-        params = list(self.parameters())
+        optimizer = self._create_optimizer(params)
 
-        # Dict config: {"class": "path.to.Optimizer", "params": {...}}
-        if isinstance(self._optimizer, dict):
-            opt_kwargs = {"lr": self._lr, "weight_decay": self._weight_decay}
-            opt_kwargs.update(self._optimizer_kwargs)
-            opt_kwargs.update(self._optimizer.get("params", {}))
-            optimizer_cls = self._import_class(self._optimizer["class"])
-            optimizer = optimizer_cls(params, **opt_kwargs)
-        elif self._optimizer.lower() == "sgd":
-            optimizer = torch.optim.SGD(
-                params,
-                lr=self._lr,
-                momentum=self._optimizer_kwargs.get("momentum", 0.9),
-                weight_decay=self._weight_decay,
-                nesterov=self._optimizer_kwargs.get("nesterov", True),
-            )
-        elif self._optimizer.lower() in ["adam", "adamw"]:
-            optimizer = torch.optim.AdamW(
-                params,
-                lr=self._lr,
-                weight_decay=self._weight_decay,
-                betas=self._optimizer_kwargs.get("betas", (0.9, 0.999)),
-            )
-        else:
-            # Default to SGD (YOLOX official)
-            optimizer = torch.optim.SGD(
-                params,
-                lr=self._lr,
-                momentum=0.9,
-                weight_decay=self._weight_decay,
-                nesterov=True,
-            )
-
-        if self._scheduler is None:
+        if self._scheduler is None or self._scheduler == "none":
             return {"optimizer": optimizer}
 
-        # Create scheduler
-        # Dict config: {"class": "path.to.Scheduler", "params": {...}}
-        if isinstance(self._scheduler, dict):
-            sched_kwargs = dict(self._scheduler.get("params", {}))
-            scheduler_cls = self._import_class(self._scheduler["class"])
-            scheduler = scheduler_cls(optimizer, **sched_kwargs)
-        elif self._scheduler.lower() == "yolox":
-            # Official YOLOX scheduler with warmup
-            scheduler = YOLOXLRScheduler(
-                optimizer,
-                total_epochs=self._scheduler_kwargs.get(
-                    "total_epochs", self._total_epochs
-                ),
-                warmup_epochs=self._scheduler_kwargs.get(
-                    "warmup_epochs", self._warmup_epochs
-                ),
-                no_aug_epochs=self._scheduler_kwargs.get(
-                    "no_aug_epochs", self._no_aug_epochs
-                ),
-                min_lr_ratio=self._scheduler_kwargs.get("min_lr_ratio", 0.05),
-                scheduler_type=self._scheduler_kwargs.get("scheduler_type", "cosine"),
-            )
-        elif self._scheduler.lower() == "cosine":
-            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-                optimizer,
-                T_max=self._scheduler_kwargs.get("T_max", self._total_epochs),
-                eta_min=self._scheduler_kwargs.get("eta_min", 0),
-            )
-        elif self._scheduler.lower() == "step":
-            scheduler = torch.optim.lr_scheduler.StepLR(
-                optimizer,
-                step_size=self._scheduler_kwargs.get("step_size", 30),
-                gamma=self._scheduler_kwargs.get("gamma", 0.1),
-            )
-        elif self._scheduler.lower() == "multistep":
-            scheduler = torch.optim.lr_scheduler.MultiStepLR(
-                optimizer,
-                milestones=self._scheduler_kwargs.get("milestones", [200, 250]),
-                gamma=self._scheduler_kwargs.get("gamma", 0.1),
-            )
-        else:
-            return {"optimizer": optimizer}
-
+        scheduler_config = self._create_scheduler(optimizer)
         return {
             "optimizer": optimizer,
-            "lr_scheduler": {
-                "scheduler": scheduler,
-                "interval": "epoch",
-                "frequency": 1,
-            },
+            "lr_scheduler": scheduler_config,
         }
 
-    def _import_class(self, class_path: str):
-        """Import a class from a fully qualified path."""
-        import importlib
+    def _create_optimizer(self, params) -> torch.optim.Optimizer:
+        """Create optimizer from config."""
+        return create_optimizer(
+            self._optimizer,
+            params,
+            lr=self._lr,
+            weight_decay=self._weight_decay,
+            optimizer_kwargs=self._optimizer_kwargs,
+            default_sgd_nesterov=True,
+        )
 
-        if "." not in class_path:
-            raise ValueError(f"Class path must be fully qualified, got: {class_path}")
-
-        module_path, class_name = class_path.rsplit(".", 1)
-        module = importlib.import_module(module_path)
-        return getattr(module, class_name)
+    def _create_scheduler(self, optimizer: torch.optim.Optimizer) -> dict:
+        """Create scheduler config from optimizer."""
+        return create_scheduler(
+            self._scheduler,
+            optimizer,
+            module=self,
+            lr=self._lr,
+            scheduler_kwargs=self._scheduler_kwargs,
+            warmup_epochs=self._warmup_epochs,
+            warmup_start_factor=self._warmup_start_factor,
+            default_cosine_interval="epoch",
+            default_step_size=30,
+            default_milestones=(200, 250),
+            default_plateau_monitor="val/map",
+            default_plateau_mode="max",
+            default_total_epochs=self._total_epochs,
+            default_no_aug_epochs=self._no_aug_epochs,
+        )

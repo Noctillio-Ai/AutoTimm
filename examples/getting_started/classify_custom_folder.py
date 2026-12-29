@@ -1,13 +1,15 @@
-"""Train on a custom ImageFolder dataset with W&B logging.
+"""Train on a custom ImageFolder dataset with TransformConfig and W&B logging.
 
 This example demonstrates:
 - Training on custom folder-based datasets (ImageFolder format)
-- Using Weights & Biases (W&B) for experiment tracking
-- MetricManager for metric configuration
-- EfficientNet backbone for transfer learning
+- Configuring Albumentations + ``image_backend`` via ``TransformConfig``
+- Explicit custom metric configuration with ``MetricConfig`` and ``MetricManager``
+  (use ``metrics="default"`` for a concise one-line setup)
+- Model inspection with ``model.summary()`` and direct raw-image ``model.predict()``
+- Weights & Biases (W&B) experiment tracking and ``compile_model="auto"``
 
 Usage:
-    python examples/classify_custom_folder.py
+    python examples/getting_started/classify_custom_folder.py
 
 Expected directory structure:
     /path/to/your/dataset/
@@ -33,22 +35,35 @@ from autotimm import (
     LoggingConfig,
     MetricConfig,
     MetricManager,
+    TransformConfig,
 )
 
 
 def main():
     # 1. Data -- expects data_dir/train/<class>/*.jpg and data_dir/val/<class>/*.jpg
-    data = ImageDataModule(
-        data_dir="/path/to/your/dataset",
+    # TransformConfig unifies backend ("torchvision" | "albumentations"),
+    # image decoding backend ("auto" | "pil" | "opencv"), and timm normalization.
+    transform_config = TransformConfig(
+        preset="strong",  # Albumentations presets: "default", "strong", "light"
+        backend="albumentations",
+        image_backend="opencv",  # Options: "auto", "pil", "opencv"
         image_size=384,
-        batch_size=16,
-        num_workers=4,
     )
 
-    # 2. Set up the data to discover num_classes
-    data.setup("fit")
+    data = ImageDataModule(
+        data_dir="/path/to/your/dataset",
+        batch_size=16,
+        num_workers=4,
+        transform_config=transform_config,
+        backbone="efficientnet_b3",
+    )
 
-    # 3. Configure metrics
+    # 2. Set up data to discover num_classes and inspect the dataset
+    data.setup("fit")
+    print(data.summary())
+
+    # 3. Configure custom metrics explicitly
+    # (For standard Accuracy + macro F1, you can simply pass metrics="default".)
     metric_configs = [
         MetricConfig(
             name="accuracy",
@@ -81,10 +96,7 @@ def main():
         ),
     ]
 
-    # Create MetricManager for programmatic access
     metric_manager = MetricManager(configs=metric_configs, num_classes=data.num_classes)
-
-    # Access metrics info
     print(f"Number of classes: {metric_manager.num_classes}")
     print(f"Configured metrics: {[c.name for c in metric_manager]}")
 
@@ -93,6 +105,7 @@ def main():
         backbone="efficientnet_b3",
         num_classes=data.num_classes,
         metrics=metric_manager,
+        transform_config=transform_config,
         logging_config=LoggingConfig(
             log_learning_rate=True,
             log_gradient_norm=True,
@@ -101,7 +114,10 @@ def main():
         scheduler="cosine",
         label_smoothing=0.1,
         mixup_alpha=0.2,
+        compile_model="auto",
     )
+
+    print(model.summary()["formatted"])
 
     # 5. Train with W&B logging and mixed precision
     trainer = AutoTrainer(
@@ -115,6 +131,10 @@ def main():
     )
 
     trainer.fit(model, datamodule=data)
+
+    # 6. Direct raw-image inference (accepts file path, PIL Image, ndarray, or tensor)
+    # probs = model.predict("/path/to/test_image.jpg", return_probs=True)
+    # print("Predicted class index:", int(probs.argmax(dim=-1).item()))
 
 
 if __name__ == "__main__":

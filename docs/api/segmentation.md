@@ -20,6 +20,7 @@ End-to-end semantic segmentation model with timm backbones, supporting multiple 
         - __init__
         - forward
         - predict
+        - summary
         - training_step
         - validation_step
         - test_step
@@ -38,6 +39,7 @@ End-to-end instance segmentation model combining FCOS-style object detection wit
         - __init__
         - forward
         - predict
+        - summary
         - training_step
         - validation_step
         - test_step
@@ -253,23 +255,27 @@ head = at.heads.DeepLabV3PlusHead(...)
 | `backbone` | str \| FeatureBackboneConfig | Required | Timm model name or config |
 | `num_classes` | int | Required | Number of segmentation classes |
 | `head_type` | str | "deeplabv3plus" | Head architecture ("deeplabv3plus" or "fcn") |
-| `loss_type` | str | "combined" | Loss function type |
+| `loss_fn` | `str \| nn.Module \| None` | `None` | Loss name/alias from registry (`"ce"`, `"dice"`, `"combined"`, `"focal_pixelwise"`, `"tversky"`) or custom `nn.Module` (recommended; takes precedence over legacy `loss_type`) |
 | `dice_weight` | float | 1.0 | Weight for Dice loss in combined mode |
 | `ce_weight` | float | 1.0 | Weight for CE loss in combined mode |
 | `ignore_index` | int | 255 | Index to ignore in loss computation |
-| `metrics` | list[MetricConfig] | None | Metric configurations |
+| `metrics` | `MetricManager \| list[MetricConfig] \| str \| None` | `None` | Metric configurations, or `"default"` for mIoU (`JaccardIndex` with `ignore_index`) on `val`/`test` |
 | `lr` | float | 1e-4 | Learning rate |
 | `weight_decay` | float | 1e-4 | Weight decay |
-| `optimizer` | str \| dict | "adamw" | Optimizer name or config |
-| `optimizer_kwargs` | dict \| None | None | Extra optimizer kwargs |
-| `scheduler` | str \| dict | "cosine" | Scheduler name or config |
-| `scheduler_kwargs` | dict \| None | None | Extra scheduler kwargs |
-| `freeze_backbone` | bool | False | Whether to freeze backbone parameters |
+| `optimizer` | `str \| dict \| type \| Callable` | `"adamw"` | Optimizer name (any `torch.optim` / `timm.optim`), dotted dict, Python class, or factory callable |
+| `optimizer_kwargs` | `dict \| None` | `None` | Extra optimizer kwargs |
+| `scheduler` | `str \| dict \| type \| Callable \| None` | `"cosine"` | Scheduler name (shortcut or any `torch.optim.lr_scheduler` / `timm.scheduler`), dotted dict, Python class, factory callable, or `None` |
+| `scheduler_kwargs` | `dict \| None` | `None` | Extra scheduler kwargs (supports `interval`, `frequency`, `monitor`) |
+| `backbone_lr_mult` | `float` | `1.0` | Differential LR multiplier applied to backbone parameters (`> 0`) |
+| `layer_decay` | `float \| None` | `None` | Layer-wise LR decay factor in `(0.0, 1.0]` |
+| `warmup_epochs` | `int` | `0` | Number of linear LR warmup epochs (`0` disables warmup) |
+| `warmup_start_factor` | `float` | `0.01` | Initial LR multiplier at the start of warmup in `(0.0, 1.0]` |
+| `freeze_backbone` | `bool` | `False` | Freeze backbone parameters and pin `backbone.eval()` (toggle via `unfreeze_backbone()`) |
 | `transform_config` | TransformConfig \| None | None | Transform config for preprocessing |
 | `logging_config` | LoggingConfig \| None | None | Enhanced logging configuration |
 | `loss_fn` | str \| nn.Module \| None | None | Custom loss function (string from registry, nn.Module, or None for default) |
 | `class_weights` | torch.Tensor \| None | None | Class weights for loss computation |
-| `compile_model` | bool | True | Apply `torch.compile()` for faster training/inference |
+| `compile_model` | `bool \| str` | `True` | Apply `torch.compile()` (`True`, `False`, or `"auto"` to silently skip on MPS/Windows or compile errors). Checkpoints strip `_orig_mod.` prefixes on save and adapt keys on load |
 | `compile_kwargs` | dict \| None | None | Kwargs for `torch.compile()` |
 | `seed` | int \| None | None | Random seed for reproducibility (None to disable) |
 | `deterministic` | bool | True | Enable deterministic algorithms |
@@ -294,20 +300,24 @@ head = at.heads.DeepLabV3PlusHead(...)
 | `nms_thresh` | float | 0.5 | IoU threshold for NMS |
 | `max_detections_per_image` | int | 100 | Maximum detections per image |
 | `mask_threshold` | float | 0.5 | Threshold for binarizing predicted masks |
-| `metrics` | list[MetricConfig] | None | Metric configurations |
-| `logging_config` | LoggingConfig | None | Enhanced logging configuration |
+| `metrics` | `MetricManager \| list[MetricConfig] \| str \| None` | `None` | Metric configurations, or `"default"` for mask mAP (`MeanAveragePrecision` with `iou_type="segm"`) on `val`/`test` |
+| `logging_config` | LoggingConfig \| None | None | Enhanced logging configuration |
 | `lr` | float | 1e-4 | Learning rate |
 | `weight_decay` | float | 1e-4 | Weight decay |
-| `optimizer` | str \| dict | "adamw" | Optimizer name or config |
-| `optimizer_kwargs` | dict \| None | None | Extra optimizer kwargs |
-| `scheduler` | str \| dict | "cosine" | Scheduler name or config |
-| `scheduler_kwargs` | dict \| None | None | Extra scheduler kwargs |
-| `freeze_backbone` | bool | False | Whether to freeze backbone parameters |
+| `optimizer` | `str \| dict \| type \| Callable` | `"adamw"` | Optimizer name (any `torch.optim` / `timm.optim`), dotted dict, Python class, or factory callable |
+| `optimizer_kwargs` | `dict \| None` | `None` | Extra optimizer kwargs |
+| `scheduler` | `str \| dict \| type \| Callable \| None` | `"cosine"` | Scheduler name (shortcut or any `torch.optim.lr_scheduler` / `timm.scheduler`), dotted dict, Python class, factory callable, or `None` |
+| `scheduler_kwargs` | `dict \| None` | `None` | Extra scheduler kwargs (supports `interval`, `frequency`, `monitor`) |
+| `backbone_lr_mult` | `float` | `1.0` | Differential LR multiplier applied to backbone parameters (`> 0`) |
+| `layer_decay` | `float \| None` | `None` | Layer-wise LR decay factor in `(0.0, 1.0]` |
+| `warmup_epochs` | `int` | `0` | Number of linear LR warmup epochs (`0` disables warmup) |
+| `warmup_start_factor` | `float` | `0.01` | Initial LR multiplier at the start of warmup in `(0.0, 1.0]` |
+| `freeze_backbone` | `bool` | `False` | Freeze backbone parameters and pin `backbone.eval()` (toggle via `unfreeze_backbone()`) |
 | `transform_config` | TransformConfig \| None | None | Transform config for preprocessing |
 | `cls_loss_fn` | str \| nn.Module \| None | None | Classification loss function |
 | `reg_loss_fn` | str \| nn.Module \| None | None | Regression loss function |
 | `mask_loss_fn` | str \| nn.Module \| None | None | Mask loss function |
-| `compile_model` | bool | True | Apply `torch.compile()` for faster training/inference |
+| `compile_model` | `bool \| str` | `True` | Apply `torch.compile()` (`True`, `False`, or `"auto"` to silently skip on MPS/Windows or compile errors). Checkpoints strip `_orig_mod.` prefixes on save and adapt keys on load |
 | `compile_kwargs` | dict \| None | None | Kwargs for `torch.compile()` |
 | `seed` | int \| None | None | Random seed for reproducibility (None to disable) |
 | `deterministic` | bool | True | Enable deterministic algorithms |
@@ -316,34 +326,42 @@ head = at.heads.DeepLabV3PlusHead(...)
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `data_dir` | str \| Path | Required | Root directory of dataset |
-| `format` | str | "png" | Dataset format ("png", "coco", "cityscapes", "voc") |
-| `image_size` | int | 512 | Target image size (square) |
-| `batch_size` | int | 8 | Batch size |
-| `num_workers` | int | 4 | Number of dataloader workers |
-| `augmentation_preset` | str | "default" | Augmentation preset ("default", "strong", "light") |
-| `custom_train_transforms` | Any | None | Custom training transforms (overrides preset) |
-| `custom_val_transforms` | Any | None | Custom validation transforms |
-| `class_mapping` | dict | None | Mapping from dataset class IDs to contiguous IDs |
-| `ignore_index` | int | 255 | Index for ignored pixels (e.g., boundaries) |
-| `transform_config` | TransformConfig \| None | None | Unified transform configuration |
-| `backbone` | str \| nn.Module \| None | None | Backbone for model-specific normalization |
+| `data_dir` | `str \| Path` | Required | Root directory of dataset |
+| `format` | `str` | `"png"` | Dataset format (`"png"`, `"coco"`, `"cityscapes"`, `"voc"`, `"csv"`) |
+| `image_size` | `int \| tuple[int, int]` | `512` | Target image size: square `int` or `(height, width)` tuple |
+| `batch_size` | `int` | `8` | Batch size |
+| `num_workers` | `int` | `min(os.cpu_count() or 4, 4)` | Number of dataloader workers |
+| `augmentation_preset` | `str` | `"default"` | Augmentation preset (`"default"`, `"strong"`, `"light"`) |
+| `image_backend` | `str` | `"auto"` | RGB image decoding backend (`"auto"` -> `"opencv"`, `"pil"`, or `"opencv"`; inherits `transform_config.image_backend`). Masks always decode via PIL to preserve palette IDs (e.g. Pascal VOC) |
+| `custom_train_transforms` | `Any` | `None` | Custom training transforms (overrides preset) |
+| `custom_val_transforms` | `Any` | `None` | Custom validation transforms |
+| `class_mapping` | `dict \| None` | `None` | Mapping from dataset class IDs to contiguous IDs |
+| `ignore_index` | `int` | `255` | Index for ignored pixels (propagated to `PadIfNeeded`/`Affine` `fill_mask`) |
+| `transform_config` | `TransformConfig \| None` | `None` | Unified transform configuration (auto-routes to Albumentations without eval center-cropping) |
+| `backbone` | `str \| nn.Module \| None` | `None` | Backbone for model-specific normalization |
+| `train_csv` | `str \| Path \| None` | `None` | Path to training CSV file (`format="csv"`) |
+| `val_csv` | `str \| Path \| None` | `None` | Path to validation CSV file (`format="csv"`) |
+| `test_csv` | `str \| Path \| None` | `None` | Path to test CSV file (`format="csv"`) |
 
 ### InstanceSegmentationDataModule Parameters
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `data_dir` | str \| Path | Required | Root directory of COCO dataset |
-| `image_size` | int | 640 | Target image size (square) |
-| `batch_size` | int | 4 | Batch size |
-| `num_workers` | int | 4 | Number of dataloader workers |
-| `augmentation_preset` | str | "default" | Augmentation strength ("default", "strong", "light") |
-| `custom_train_transforms` | Any | None | Custom training transforms (overrides preset) |
-| `custom_val_transforms` | Any | None | Custom validation transforms |
-| `min_keypoints` | int | 0 | Minimum keypoints for valid instance |
-| `min_area` | float | 0.0 | Minimum area for valid instance |
-| `transform_config` | TransformConfig \| None | None | Unified transform configuration |
-| `backbone` | str \| nn.Module \| None | None | Backbone for model-specific normalization |
+| `data_dir` | `str \| Path` | `"."` | Root directory of COCO dataset |
+| `image_size` | `int \| tuple[int, int]` | `640` | Target image size: square `int` or `(height, width)` tuple |
+| `batch_size` | `int` | `4` | Batch size |
+| `num_workers` | `int` | `min(os.cpu_count() or 4, 4)` | Number of dataloader workers |
+| `augmentation_preset` | `str` | `"default"` | Augmentation strength (`"default"`, `"strong"`, `"light"`) |
+| `image_backend` | `str` | `"auto"` | RGB image decoding backend (`"auto"` -> `"opencv"`, `"pil"`, or `"opencv"`; inherits `transform_config.image_backend`) |
+| `custom_train_transforms` | `Any` | `None` | Custom training transforms (overrides preset; masks stay synchronized with bboxes after cropping/filtering) |
+| `custom_val_transforms` | `Any` | `None` | Custom validation transforms |
+| `min_keypoints` | `int` | `0` | Minimum keypoints for valid instance |
+| `min_area` | `float` | `0.0` | Minimum area for valid instance |
+| `transform_config` | `TransformConfig \| None` | `None` | Unified transform configuration (auto-routes to Albumentations without eval center-cropping) |
+| `backbone` | `str \| nn.Module \| None` | `None` | Backbone for model-specific normalization |
+| `train_csv` | `str \| Path \| None` | `None` | Path to training CSV file (CSV mode) |
+| `val_csv` | `str \| Path \| None` | `None` | Path to validation CSV file (inherits `class_to_idx` from `train_csv`) |
+| `test_csv` | `str \| Path \| None` | `None` | Path to test CSV file (inherits `class_to_idx` from `train_csv`) |
 
 ## Examples
 
@@ -365,20 +383,15 @@ model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=21,
     head_type="deeplabv3plus",
-    loss_type="combined",
+    loss_fn="combined",
     ce_weight=1.0,
     dice_weight=1.0,
-    metrics=[
-        MetricConfig(
-            name="iou",
-            backend="torchmetrics",
-            metric_class="JaccardIndex",
-            params={"task": "multiclass", "num_classes": 21, "average": "macro"},
-            stages=["val"],
-            prog_bar=True,
-        )
-    ],
+    metrics="default",  # mIoU (JaccardIndex) on val/test
 )
+
+# Inspect summary and predict directly on an image path / PIL Image / ndarray / tensor
+print(model.summary(input_size=512)["formatted"])
+mask = model.predict("scene.jpg")  # [1, H, W] class indices
 ```
 
 ### Instance Segmentation
@@ -426,7 +439,7 @@ model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=19,
     head_type="deeplabv3plus",
-    loss_type="combined",
+    loss_fn="combined",
 )
 
 # Directly instantiate losses if needed
@@ -442,18 +455,20 @@ mask_loss = MaskLoss()
 ### Custom Loss Configuration
 
 ```python
+from autotimm import SemanticSegmentor
 from autotimm.loss import TverskyLoss
 
-# Create custom Tversky loss for handling class imbalance
-loss_fn = TverskyLoss(
+# Pass a custom loss instance directly via loss_fn
+model = SemanticSegmentor(
+    backbone="resnet50",
     num_classes=19,
-    alpha=0.3,  # Lower alpha emphasizes recall
-    beta=0.7,   # Higher beta penalizes false negatives more
-    ignore_index=255,
+    loss_fn=TverskyLoss(
+        num_classes=19,
+        alpha=0.3,  # Lower alpha emphasizes recall
+        beta=0.7,   # Higher beta penalizes false negatives more
+        ignore_index=255,
+    ),
 )
-
-# Note: Use loss_type parameter in model for built-in losses
-# For custom losses, you would need to subclass and override the loss
 ```
 
 ### Advanced Configuration
@@ -466,7 +481,7 @@ model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=19,
     head_type="deeplabv3plus",
-    loss_type="combined",
+    loss_fn="combined",
     ce_weight=1.0,
     dice_weight=1.0,
     logging_config=LoggingConfig(
@@ -550,6 +565,8 @@ print(f"Std: {config['std']}")
 
 ## See Also
 
+- [Metrics, Optimizers & LR Schedulers](../user-guide/training/optimizers-schedulers-metrics.md)
+- [Fine-Tuning & Training Vision Transformers](../user-guide/guides/transformer-training.md)
 - [Semantic Segmentation Examples](../examples/tasks/semantic-segmentation.md)
 - [Instance Segmentation Examples](../examples/tasks/instance-segmentation.md)
 - [Training Guide](../user-guide/training/training.md)

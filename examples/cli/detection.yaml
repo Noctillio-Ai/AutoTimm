@@ -3,29 +3,34 @@
 # Usage:
 #   autotimm fit --config examples/cli/detection.yaml
 #   autotimm fit --config examples/cli/detection.yaml --trainer.fast_dev_run true
-#   autotimm fit --config examples/cli/detection.yaml --trainer.max_epochs 50
+#   autotimm fit --config examples/cli/detection.yaml --model.init_args.backbone convnext_tiny
+#   autotimm fit --config examples/cli/detection.yaml --trainer.devices "[0, 1]"
 
 model:
   class_path: autotimm.ObjectDetector
   init_args:
+    # Supports 5-stage (resnet50) and 4-stage backbones (convnext_tiny, swin_tiny_patch4_window7_224)
     backbone: resnet50
     num_classes: 80
     detection_arch: fcos
     fpn_channels: 256
+    metrics: default
     lr: 0.01
+    compile_model: auto
 
 data:
   class_path: autotimm.DetectionDataModule
   init_args:
     data_dir: ./coco
-    image_size: 640
+    image_size: 640  # Or rectangular [height, width], e.g. [384, 512]
+    image_backend: auto  # Options: auto, pil, opencv
     batch_size: 8
     num_workers: 4
 
 trainer:
   max_epochs: 50
   accelerator: auto
-  devices: auto
+  devices: auto  # Or explicit GPU indices, e.g. [0, 1]
   precision: 32
   enable_checkpointing: false
   logger: false

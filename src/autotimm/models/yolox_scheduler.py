@@ -21,10 +21,14 @@ def _fit_phases(
     would happen, both phases are scaled down proportionally so they take at
     most half of training.
     """
+    if total_epochs <= 0:
+        raise ValueError(f"total_epochs must be positive, got {total_epochs}")
     warmup_epochs = max(warmup_epochs, 0)
     no_aug_epochs = max(no_aug_epochs, 0)
     if warmup_epochs + no_aug_epochs < total_epochs:
         return warmup_epochs, no_aug_epochs
+    if warmup_epochs + no_aug_epochs == 0:
+        return 0, 0
 
     budget = total_epochs // 2
     scale = budget / (warmup_epochs + no_aug_epochs)

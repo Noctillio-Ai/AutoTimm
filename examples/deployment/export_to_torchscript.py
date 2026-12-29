@@ -1,288 +1,212 @@
 """Export trained models to TorchScript for production deployment.
 
-This example demonstrates how to export AutoTimm models to TorchScript format,
-which enables deployment without Python dependencies to C++, mobile, and edge devices.
+This example demonstrates:
+- Basic TorchScript export with ``export_to_torchscript()`` and ``model.to_torchscript()``
+- Embedded self-describing metadata and ``load_export_metadata()``
+- Automatic unwrapping of ``torch.compile()`` (``_orig_mod``) wrappers
+- Exporting ``ObjectDetector(detection_arch="yolox")`` to TorchScript
+- Export validation, dynamic batch sizes, and optimization flags
+- Unified CLI export (``autotimm export-jit``)
+
+Usage:
+    python examples/deployment/export_to_torchscript.py
 """
+
+from __future__ import annotations
 
 import torch
 
-from autotimm import ImageClassifier, export_to_torchscript, load_torchscript
-from autotimm.core.metrics import MetricConfig
+from autotimm import (
+    ImageClassifier,
+    ObjectDetector,
+    TransformConfig,
+    export_to_torchscript,
+    load_export_metadata,
+    load_torchscript,
+    validate_torchscript_export,
+)
 
 
-def example_basic_export():
-    """Basic TorchScript export example."""
+def example_basic_export_and_metadata():
+    """Example 1: Basic TorchScript export with embedded metadata."""
     print("=" * 60)
-    print("Example 1: Basic TorchScript Export")
+    print("Example 1: Basic TorchScript Export + Embedded Metadata")
     print("=" * 60)
 
-    # Create and train a model (or load from checkpoint)
-    metrics = [
-        MetricConfig(
-            name="accuracy",
-            backend="torchmetrics",
-            metric_class="Accuracy",
-            params={"task": "multiclass"},
-            stages=["val"],
-        )
-    ]
-
+    # export_to_torchscript automatically unwraps torch.compile'd _orig_mod
+    # modules and embeds self-describing metadata in TorchScript extra files.
     model = ImageClassifier(
         backbone="resnet18",
         num_classes=10,
-        metrics=metrics,
+        metrics="default",
+        transform_config=TransformConfig(use_timm_config=True),
+        compile_model="auto",
     )
     model.eval()
 
-    # Export to TorchScript
     example_input = torch.randn(1, 3, 224, 224)
-    scripted_model = export_to_torchscript(
+    ts_path = "resnet18_classifier.pt"
+    export_to_torchscript(
         model=model,
-        save_path="resnet18_classifier.pt",
+        save_path=ts_path,
         example_input=example_input,
-        method="trace",  # Recommended method
+        method="trace",
     )
 
-    print("✓ Model exported to: resnet18_classifier.pt")
+    # Read back embedded metadata (task, backbone, num_classes, preprocessing stats)
+    metadata = load_export_metadata(ts_path)
+    print("  Embedded TorchScript metadata:")
+    for key, value in metadata.items():
+        print(f"    {key}: {value}")
 
-    # Load and test
-    loaded_model = load_torchscript("resnet18_classifier.pt")
+    loaded_model = load_torchscript(ts_path)
     with torch.inference_mode():
         output = loaded_model(example_input)
-    print(f"✓ Loaded model output shape: {output.shape}")
-    print()
+    print(f"  Loaded model output shape: {output.shape}\n")
 
 
-def example_convenience_method():
-    """Using the convenience to_torchscript() method."""
+def example_convenience_and_validation():
+    """Example 2: Convenience to_torchscript() method and numerical validation."""
     print("=" * 60)
-    print("Example 2: Using Convenience Method")
+    print("Example 2: model.to_torchscript() and Export Validation")
     print("=" * 60)
 
     model = ImageClassifier(
         backbone="efficientnet_b0",
         num_classes=100,
+        compile_model="auto",
     )
     model.eval()
 
-    # One-line export using convenience method
-    scripted_model = model.to_torchscript("efficientnet_classifier.pt")
-
-    print("✓ Model exported using to_torchscript() method")
-    print("✓ File: efficientnet_classifier.pt")
-    print()
-
-
-def example_checkpoint_export():
-    """Export from checkpoint file."""
-    print("=" * 60)
-    print("Example 3: Export from Checkpoint")
-    print("=" * 60)
-
-    # First, create and save a checkpoint
-    model = ImageClassifier(
-        backbone="resnet18",
-        num_classes=10,
-    )
-
-    # In practice, you would train the model first
-    # For this example, we'll just demonstrate the export process
-
-    print("Note: In production, load your trained checkpoint:")
-    print("  model = ImageClassifier.load_from_checkpoint('model.ckpt')")
-    print("  model.to_torchscript('model.pt')")
-    print()
-
-
-def example_with_validation():
-    """Export with validation to ensure correctness."""
-    print("=" * 60)
-    print("Example 4: Export with Validation")
-    print("=" * 60)
-
-    from autotimm.export import validate_torchscript_export
-
-    model = ImageClassifier(
-        backbone="resnet18",
-        num_classes=10,
-    )
-    model.eval()
-
-    # Export
     example_input = torch.randn(1, 3, 224, 224)
-    scripted_model = export_to_torchscript(
-        model=model,
-        save_path="validated_model.pt",
+    scripted_model = model.to_torchscript(
+        "efficientnet_classifier.pt",
         example_input=example_input,
     )
 
-    # Validate that outputs match
     is_valid = validate_torchscript_export(
         original_model=model,
         scripted_model=scripted_model,
         example_input=example_input,
         rtol=1e-5,
-        atol=1e-8,
+        atol=1e-5,
     )
-
-    print(f"✓ Export validation: {'PASSED' if is_valid else 'FAILED'}")
-    print("✓ Model exported to: validated_model.pt")
-    print()
+    print(f"  Export validation: {'PASSED' if is_valid else 'FAILED'}\n")
 
 
-def example_production_inference():
-    """Production inference with TorchScript model."""
+def example_yolox_detector_export():
+    """Example 3: Export ObjectDetector(detection_arch='yolox') to TorchScript."""
     print("=" * 60)
-    print("Example 5: Production Inference")
+    print("Example 3: ObjectDetector (YOLOX) TorchScript Export")
     print("=" * 60)
 
-    # First export a model
-    model = ImageClassifier(backbone="resnet18", num_classes=10)
-    model.eval()
-    example_input = torch.randn(1, 3, 224, 224)
-    export_to_torchscript(model, "production_model.pt", example_input)
+    detector = ObjectDetector(
+        backbone="resnet18",
+        num_classes=20,
+        detection_arch="yolox",
+        transform_config=TransformConfig(image_size=320, use_timm_config=True),
+        compile_model="auto",
+    )
+    detector.eval()
 
-    # Production deployment code (no AutoTimm required!)
-    print("\n--- Production Code (no AutoTimm dependency) ---")
-    print("""
-import torch
-
-# Load model
-model = torch.jit.load("production_model.pt")
-model.eval()
-
-# Prepare input (e.g., from image file)
-# image = preprocess_image("image.jpg")
-image = torch.randn(1, 3, 224, 224)
-
-# Run inference
-with torch.inference_mode():
-    output = model(image)
-    probabilities = torch.softmax(output, dim=1)
-    predicted_class = torch.argmax(probabilities, dim=1)
-
-print(f"Predicted class: {predicted_class.item()}")
-print(f"Confidence: {probabilities.max().item():.2%}")
-    """)
-
-    print("✓ TorchScript model can be deployed without AutoTimm!")
-    print()
-
-
-def example_different_image_sizes():
-    """Export models for different input sizes."""
-    print("=" * 60)
-    print("Example 6: Different Input Sizes")
-    print("=" * 60)
-
-    model = ImageClassifier(backbone="resnet18", num_classes=10)
-    model.eval()
-
-    # Export for different input sizes
-    sizes = [(224, 224), (299, 299), (384, 384)]
-
-    for h, w in sizes:
-        example_input = torch.randn(1, 3, h, w)
-        save_path = f"model_{h}x{w}.pt"
-
-        export_to_torchscript(
-            model=model,
-            save_path=save_path,
-            example_input=example_input,
-        )
-        print(f"✓ Exported model for {h}x{w} input: {save_path}")
-
-    print("\nNote: Each exported model is optimized for its specific input size")
-    print()
-
-
-def example_batch_inference():
-    """Export model that supports batch inference."""
-    print("=" * 60)
-    print("Example 7: Batch Inference Support")
-    print("=" * 60)
-
-    model = ImageClassifier(backbone="resnet18", num_classes=10)
-    model.eval()
-
-    # Export with batch size > 1
-    batch_size = 8
-    example_input = torch.randn(batch_size, 3, 224, 224)
-
+    example_input = torch.randn(1, 3, 320, 320)
+    ts_path = "yolox_detector.pt"
     export_to_torchscript(
-        model=model,
-        save_path="batch_model.pt",
+        model=detector,
+        save_path=ts_path,
         example_input=example_input,
     )
 
-    # Test batch inference
-    loaded_model = torch.jit.load("batch_model.pt")
-    test_batch = torch.randn(16, 3, 224, 224)
-
+    loaded = load_torchscript(ts_path)
     with torch.inference_mode():
-        output = loaded_model(test_batch)
+        outputs = loaded(example_input)
 
-    print(f"✓ Exported model with batch size: {batch_size}")
-    print(f"✓ Tested with batch size: {test_batch.shape[0]}")
-    print(f"✓ Output shape: {output.shape}")
-    print()
+    metadata = load_export_metadata(ts_path)
+    print(f"  Exported YOLOX detector to: {ts_path}")
+    print(f"  Number of flattened output tensors: {len(outputs)}")
+    print(f"  Embedded metadata task: {metadata.get('task')}\n")
 
 
-def example_optimization_options():
-    """Export with different optimization options."""
+def example_batch_and_optimization():
+    """Example 4: Batch inference and optimization options."""
     print("=" * 60)
-    print("Example 8: Optimization Options")
+    print("Example 4: Batch Inference & Optimization Options")
     print("=" * 60)
 
-    model = ImageClassifier(backbone="resnet18", num_classes=10)
+    model = ImageClassifier(backbone="resnet18", num_classes=10, compile_model="auto")
     model.eval()
+
     example_input = torch.randn(1, 3, 224, 224)
 
-    # Export with optimization (default)
+    # Default: optimize=True applies inference graph optimizations
     export_to_torchscript(
         model=model,
         save_path="optimized_model.pt",
         example_input=example_input,
-        optimize=True,  # Default: applies inference optimizations
+        optimize=True,
     )
-    print("✓ Exported with optimization: optimized_model.pt")
-
-    # Export without optimization (for debugging)
+    # Optional: optimize=False keeps the unoptimized graph for debugging
     export_to_torchscript(
         model=model,
         save_path="debug_model.pt",
         example_input=example_input,
-        optimize=False,  # Keep original for debugging
+        optimize=False,
     )
-    print("✓ Exported without optimization: debug_model.pt")
-    print()
+
+    loaded_model = load_torchscript("optimized_model.pt")
+    with torch.inference_mode():
+        output = loaded_model(torch.randn(8, 3, 224, 224))
+    print(f"  Batch-8 inference output shape: {output.shape}\n")
+
+
+def example_cli_and_production():
+    """Example 5: Unified CLI export and standalone production inference."""
+    print("=" * 60)
+    print("Example 5: Unified CLI & Production Inference")
+    print("=" * 60)
+
+    print(
+        """
+# Export any checkpoint directly via the unified AutoTimm CLI:
+autotimm export-jit \\
+    --checkpoint best-model.ckpt \\
+    --output model.pt \\
+    --input-size 224
+
+# Portable checkpoint loading in Python (no compile_model=False needed):
+#   model = ImageClassifier.load_from_checkpoint("best-model.ckpt")
+#   model.to_torchscript("model.pt")
+
+# Standalone production inference (no AutoTimm dependency):
+import torch
+
+model = torch.jit.load("resnet18_classifier.pt")
+model.eval()
+
+with torch.inference_mode():
+    logits = model(torch.randn(1, 3, 224, 224))
+    probs = torch.softmax(logits, dim=1)
+    print(f"Predicted class: {probs.argmax(dim=1).item()} ({probs.max().item():.2%})")
+"""
+    )
 
 
 def main():
-    """Run all examples."""
+    """Run all TorchScript export examples."""
     print("\n" + "=" * 60)
     print("AutoTimm TorchScript Export Examples")
     print("=" * 60 + "\n")
 
-    example_basic_export()
-    example_convenience_method()
-    example_checkpoint_export()
-    example_with_validation()
-    example_production_inference()
-    example_different_image_sizes()
-    example_batch_inference()
-    example_optimization_options()
+    example_basic_export_and_metadata()
+    example_convenience_and_validation()
+    example_yolox_detector_export()
+    example_batch_and_optimization()
+    example_cli_and_production()
 
     print("=" * 60)
-    print("All examples completed successfully!")
+    print("All TorchScript export examples completed successfully!")
+    print("See also: docs/user-guide/deployment/torchscript-export.md")
     print("=" * 60)
-    print("\nNext steps:")
-    print("1. Train your model with AutoTrainer")
-    print("2. Export to TorchScript: model.to_torchscript('model.pt')")
-    print("3. Deploy to production with just PyTorch")
-    print("\nFor more information, see:")
-    print("- docs/user-guide/deployment/torchscript-export.md")
-    print("- TORCHSCRIPT_EXPORT.md")
 
 
 if __name__ == "__main__":

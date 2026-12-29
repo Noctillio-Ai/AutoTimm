@@ -19,6 +19,7 @@ from PIL import Image
 from torch import nn
 
 from autotimm.core.logging import logger
+from autotimm.interpretation._image_utils import to_rgb_pil
 
 
 class ExplanationCache:
@@ -86,16 +87,20 @@ class ExplanationCache:
         **kwargs,
     ) -> str:
         """Compute cache key for an explanation."""
-        # Create hashable representation
+        # Create hashable representation including shape and dtype/mode
         if isinstance(image, torch.Tensor):
-            image_bytes = image.cpu().numpy().tobytes()
+            arr = image.detach().cpu().numpy()
+            image_bytes = arr.tobytes()
+            meta_str = f"tensor_{arr.shape}_{arr.dtype}"
         elif isinstance(image, np.ndarray):
             image_bytes = image.tobytes()
+            meta_str = f"ndarray_{image.shape}_{image.dtype}"
         else:  # PIL Image
             image_bytes = image.tobytes()
+            meta_str = f"pil_{image.size}_{image.mode}"
 
-        # Include method and parameters
-        param_str = f"{method}_{target_class}_{sorted(kwargs.items())}"
+        # Include shape/dtype, method, and parameters
+        param_str = f"{meta_str}_{method}_{target_class}_{sorted(kwargs.items())}"
 
         # Compute hash
         hasher = hashlib.sha256()
@@ -153,10 +158,11 @@ class ExplanationCache:
         # Save explanation
         np.save(cache_file, explanation)
 
-        # Update metadata
+        # Update metadata (subtract previous entry size on overwrite)
+        old_size = self.metadata["sizes"].get(key, 0)
         file_size = cache_file.stat().st_size
         self.metadata["sizes"][key] = file_size
-        self.metadata["total_size"] += file_size
+        self.metadata["total_size"] += file_size - old_size
 
         if key in self.metadata["keys"]:
             self.metadata["keys"].remove(key)
@@ -326,14 +332,25 @@ class BatchProcessor:
         Returns:
             List of heatmaps
         """
+        import threading
         from concurrent.futures import ThreadPoolExecutor
 
         if target_classes is None:
             target_classes = [None] * len(images)
 
+        explain_lock = threading.Lock()
+        has_preprocess = hasattr(self.explainer, "_preprocess_image")
+
         def worker(args):
             img, target = args
-            return self.explainer.explain(img, target_class=target, **kwargs)
+            if has_preprocess:
+                prepared = self.explainer._preprocess_image(img)
+                with explain_lock:
+                    return self.explainer.explain(
+                        prepared, target_class=target, **kwargs
+                    )
+            with explain_lock:
+                return self.explainer.explain(img, target_class=target, **kwargs)
 
         with ThreadPoolExecutor(max_workers=num_workers) as executor:
             heatmaps = list(executor.map(worker, zip(images, target_classes)))
@@ -345,20 +362,17 @@ class BatchProcessor:
     ) -> torch.Tensor:
         """Preprocess image to tensor."""
         if isinstance(image, torch.Tensor):
-            if image.ndim == 3:
-                image = image.unsqueeze(0)
-            return image.to(self.device)
+            tensor = image.detach().clone()
+            if tensor.ndim == 3:
+                tensor = tensor.unsqueeze(0)
+            return tensor.to(self.device)
 
-        if isinstance(image, np.ndarray):
-            if image.dtype in [np.float32, np.float64]:
-                if image.max() <= 1.0:
-                    image = (image * 255).astype(np.uint8)
-            image = Image.fromarray(image)
+        pil_image = to_rgb_pil(image)
 
         import torchvision.transforms as T
 
         transform = T.Compose([T.ToTensor()])
-        tensor = transform(image).unsqueeze(0)
+        tensor = transform(pil_image).unsqueeze(0)
         return tensor.to(self.device)
 
 

@@ -108,21 +108,22 @@ Process multiple images efficiently with progress tracking.
 
 ### Basic Usage
 
+`BatchProcessor` also supports the context manager protocol (`with BatchProcessor(...) as processor:`) for deterministic hook cleanup of its underlying explainer:
+
 ```python
 from autotimm.interpretation.optimization import BatchProcessor
 
 # Create batch processor
-processor = BatchProcessor(
+with BatchProcessor(
     model,
     explainer,
     batch_size=16,  # Process 16 at a time
     use_cuda=True,
-    show_progress=True
-)
-
-# Process 100 images efficiently
-images = [load_image(f"img_{i}.jpg") for i in range(100)]
-heatmaps = processor.process_batch(images)
+    show_progress=True,
+) as processor:
+    # Process 100 images efficiently
+    images = [load_image(f"img_{i}.jpg") for i in range(100)]
+    heatmaps = processor.process_batch(images)
 ```
 
 ### Performance
@@ -132,10 +133,12 @@ heatmaps = processor.process_batch(images)
 **Batched (32)**: 15ms per image
 **Speedup**: 2-2.7x
 
-### Parallel Processing (CPU)
+### Parallel Processing (Thread-Safe)
+
+`process_batch_parallel()` executes safely across worker threads without racy hook/gradient collisions on shared stateful explainers:
 
 ```python
-# CPU-based parallelism
+# Thread-safe parallel processing
 heatmaps = processor.process_batch_parallel(
     images,
     num_workers=4
@@ -516,15 +519,9 @@ model = optimize_for_inference(
 
 ## Examples
 
-See the complete example script:
-```
-examples/data_training/performance_optimization_demo.py
-```
-
-See the tutorial notebook:
-```
-examples/interpretation/comprehensive_interpretation_tutorial.ipynb
-```
+See the active interpretation and tutorial examples:
+- `examples/interpretation/interactive_visualization_demo.py`
+- `examples/interpretation/comprehensive_interpretation_tutorial.ipynb`
 
 ## Next Steps
 

@@ -1,5 +1,6 @@
 """PyTorch Lightning callbacks for automatic interpretation during training."""
 
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
@@ -8,8 +9,23 @@ import torch
 from pytorch_lightning.callbacks import Callback
 
 from autotimm.core.logging import logger
+from autotimm.interpretation._image_utils import (
+    to_display_rgb_uint8,
+    to_rgb_pil,
+)
 from autotimm.interpretation.gradcam import GradCAM
 from autotimm.interpretation.integrated_gradients import IntegratedGradients
+
+
+def _get_module_device(module: torch.nn.Module) -> torch.device:
+    """Safely infer the device of a LightningModule or plain nn.Module."""
+    dev = getattr(module, "device", None)
+    if isinstance(dev, torch.device):
+        return dev
+    try:
+        return next(module.parameters()).device
+    except StopIteration:
+        return torch.device("cpu")
 
 
 class InterpretationCallback(Callback):
@@ -69,8 +85,8 @@ class InterpretationCallback(Callback):
         prefix: str = "interpretation",
     ):
         super().__init__()
+        self.sample_labels = list(sample_labels) if sample_labels is not None else None
         self.sample_images = self._prepare_images(sample_images, num_samples)
-        self.sample_labels = sample_labels
         self.method = method
         self.target_layer = target_layer
         self.log_every_n_epochs = log_every_n_epochs
@@ -83,17 +99,29 @@ class InterpretationCallback(Callback):
 
     def _prepare_images(
         self,
-        images: torch.Tensor | list[torch.Tensor] | list[str],
+        images: torch.Tensor | list[torch.Tensor] | list[str] | list[Path],
         num_samples: int,
     ) -> list[torch.Tensor]:
         """Prepare and sample images."""
-        # Load images if paths
-        if isinstance(images, list) and len(images) > 0 and isinstance(images[0], str):
+        # Load images if paths (resize, center-crop, and normalize properly)
+        if (
+            isinstance(images, list)
+            and len(images) > 0
+            and isinstance(images[0], (str, Path))
+        ):
             import torchvision.transforms as T
-            from PIL import Image
 
-            transform = T.Compose([T.ToTensor()])
-            images = [transform(Image.open(img).convert("RGB")) for img in images]
+            transform = T.Compose(
+                [
+                    T.Resize(256, interpolation=T.InterpolationMode.BICUBIC),
+                    T.CenterCrop(224),
+                    T.ToTensor(),
+                    T.Normalize(
+                        mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)
+                    ),
+                ]
+            )
+            images = [transform(to_rgb_pil(img)) for img in images]
 
         # Convert single tensor to list
         if isinstance(images, torch.Tensor):
@@ -102,28 +130,52 @@ class InterpretationCallback(Callback):
             else:
                 images = [images]
 
-        # Sample if too many
+        # Sample if too many (and slice sample_labels in lockstep if provided)
         if len(images) > num_samples:
             indices = np.random.choice(len(images), num_samples, replace=False)
             images = [images[i] for i in indices]
+            if self.sample_labels is not None:
+                self.sample_labels = [self.sample_labels[i] for i in indices]
 
         return images
 
     def on_train_start(self, trainer: pl.Trainer, pl_module: pl.LightningModule):
-        """Initialize explainer when training starts."""
-        # Create explainer
+        """Initialize explainer when training starts without mutating pl_module."""
+        pl_device = _get_module_device(pl_module)
+        use_cuda = pl_device.type == "cuda"
+
         if self.method == "gradcam":
             self.explainer = GradCAM(
-                pl_module, target_layer=self.target_layer, use_cuda=True
+                pl_module,
+                target_layer=self.target_layer,
+                use_cuda=use_cuda,
+                device=pl_device,
+                _preserve_model_state=True,
             )
         elif self.method == "gradcam++":
             from autotimm.interpretation import GradCAMPlusPlus
 
             self.explainer = GradCAMPlusPlus(
-                pl_module, target_layer=self.target_layer, use_cuda=True
+                pl_module,
+                target_layer=self.target_layer,
+                use_cuda=use_cuda,
+                device=pl_device,
+                _preserve_model_state=True,
             )
         elif self.method == "integrated_gradients":
-            self.explainer = IntegratedGradients(pl_module, baseline="black", steps=30)
+            self.explainer = IntegratedGradients(
+                pl_module,
+                baseline="black",
+                steps=30,
+                use_cuda=use_cuda,
+                device=pl_device,
+                _preserve_model_state=True,
+            )
+        else:
+            raise ValueError(
+                f"Unknown interpretation method: '{self.method}'. "
+                "Supported: 'gradcam', 'gradcam++', 'integrated_gradients'."
+            )
 
     def on_train_epoch_end(self, trainer: pl.Trainer, pl_module: pl.LightningModule):
         """Generate and log interpretations at epoch end."""
@@ -155,19 +207,30 @@ class InterpretationCallback(Callback):
         # Set model to eval mode
         was_training = pl_module.training
         pl_module.eval()
+        pl_device = _get_module_device(pl_module)
+        if self.explainer is not None:
+            self.explainer.device = pl_device
 
         try:
             # Generate explanations
             visualizations = []
-            for idx, image in enumerate(self.sample_images):
-                # Move to device
-                image_tensor = image.unsqueeze(0).to(pl_module.device)
+            for image in self.sample_images:
+                # Preprocess / move to module device
+                if isinstance(image, torch.Tensor):
+                    image_tensor = image.detach().clone()
+                    if image_tensor.ndim == 3:
+                        image_tensor = image_tensor.unsqueeze(0)
+                    image_tensor = image_tensor.to(pl_device)
+                else:
+                    image_tensor = self.explainer._preprocess_image(image).to(pl_device)
 
                 # Get prediction
                 with torch.inference_mode():
                     output = pl_module(image_tensor)
                     if isinstance(output, dict):
-                        output = output.get("logits", output.get("output", output))
+                        output = output.get(
+                            "logits", output.get("output", next(iter(output.values())))
+                        )
                     pred_class = output.argmax(dim=1).item()
 
                 # Generate heatmap
@@ -194,12 +257,8 @@ class InterpretationCallback(Callback):
         """Create overlay visualization."""
         from autotimm.interpretation.visualization.heatmap import overlay_heatmap
 
-        # Convert image to numpy
-        image_np = image.cpu().numpy().transpose(1, 2, 0)
-        if image_np.max() <= 1.0:
-            image_np = (image_np * 255).astype(np.uint8)
-        else:
-            image_np = image_np.astype(np.uint8)
+        # Convert image to uint8 RGB numpy array
+        image_np = to_display_rgb_uint8(image)
 
         # Create overlay
         overlayed = overlay_heatmap(
@@ -230,10 +289,12 @@ class InterpretationCallback(Callback):
             elif "mlflow" in logger_name:
                 self._log_to_mlflow(log, visualizations, epoch, step)
 
-    def _log_to_tensorboard(self, logger, visualizations: list[np.ndarray], step: int):
+    def _log_to_tensorboard(
+        self, pl_logger, visualizations: list[np.ndarray], step: int
+    ):
         """Log to TensorBoard."""
         try:
-            writer = logger.experiment
+            writer = pl_logger.experiment
 
             for idx, viz in enumerate(visualizations):
                 # Convert to CHW format
@@ -247,7 +308,7 @@ class InterpretationCallback(Callback):
             logger.warning(f"Failed to log to TensorBoard: {e}")
 
     def _log_to_wandb(
-        self, logger, visualizations: list[np.ndarray], epoch: int, step: int
+        self, pl_logger, visualizations: list[np.ndarray], epoch: int, step: int
     ):
         """Log to Weights & Biases."""
         try:
@@ -257,7 +318,7 @@ class InterpretationCallback(Callback):
                 wandb.Image(viz, caption=f"Sample {idx}")
                 for idx, viz in enumerate(visualizations)
             ]
-            logger.experiment.log(
+            pl_logger.experiment.log(
                 {f"{self.prefix}": images},
                 step=step,
             )
@@ -265,21 +326,42 @@ class InterpretationCallback(Callback):
             logger.warning(f"Failed to log to W&B: {e}")
 
     def _log_to_mlflow(
-        self, logger, visualizations: list[np.ndarray], epoch: int, step: int
+        self, pl_logger, visualizations: list[np.ndarray], epoch: int, step: int
     ):
         """Log to MLflow."""
         try:
             import tempfile
 
-            import mlflow
             from PIL import Image
 
+            artifact_path = f"{self.prefix}/epoch_{epoch}"
+            experiment = getattr(pl_logger, "experiment", None)
+            run_id = getattr(pl_logger, "run_id", None)
+            use_experiment = (
+                experiment is not None
+                and hasattr(experiment, "log_artifact")
+                and run_id is not None
+            )
+
             for idx, viz in enumerate(visualizations):
-                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-                    Image.fromarray(viz).save(tmp.name)
-                    mlflow.log_artifact(
-                        tmp.name, artifact_path=f"{self.prefix}/epoch_{epoch}"
-                    )
+                tmp_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        suffix=f"_sample_{idx}.png", delete=False
+                    ) as tmp:
+                        tmp_path = tmp.name
+                    Image.fromarray(viz).save(tmp_path)
+                    if use_experiment:
+                        experiment.log_artifact(
+                            run_id, tmp_path, artifact_path=artifact_path
+                        )
+                    else:
+                        import mlflow
+
+                        mlflow.log_artifact(tmp_path, artifact_path=artifact_path)
+                finally:
+                    if tmp_path is not None:
+                        Path(tmp_path).unlink(missing_ok=True)
         except Exception as e:
             logger.warning(f"Failed to log to MLflow: {e}")
 
@@ -315,10 +397,12 @@ class FeatureMonitorCallback(Callback):
         self.log_every_n_epochs = log_every_n_epochs
         self.num_batches = num_batches
         self.hooks = []
+        self._active_layers = []
         self.activations = {name: [] for name in layer_names}
 
     def on_train_epoch_start(self, trainer: pl.Trainer, pl_module: pl.LightningModule):
         """Register hooks at epoch start if logging this epoch."""
+        self._remove_hooks()
         if (trainer.current_epoch + 1) % self.log_every_n_epochs == 0:
             self._register_hooks(pl_module)
 
@@ -330,34 +414,66 @@ class FeatureMonitorCallback(Callback):
         batch,
         batch_idx: int,
     ):
-        """Accumulate activations."""
-        if len(self.hooks) > 0 and batch_idx < self.num_batches:
-            # Activations are being collected via hooks
-            pass
+        """Detach hooks once num_batches activations have been collected."""
+        if len(self.hooks) > 0 and self._active_layers:
+            if all(
+                len(self.activations[name]) >= self.num_batches
+                for name in self._active_layers
+            ):
+                self._detach_hooks()
 
     def on_train_epoch_end(self, trainer: pl.Trainer, pl_module: pl.LightningModule):
         """Compute and log statistics."""
-        if len(self.hooks) > 0:
+        if len(self.hooks) > 0 or any(self.activations.values()):
             self._compute_and_log_statistics(trainer)
             self._remove_hooks()
 
+    def on_train_end(self, trainer: pl.Trainer, pl_module: pl.LightningModule):
+        """Ensure hooks are removed when training ends."""
+        self._remove_hooks()
+
+    def on_exception(
+        self,
+        trainer: pl.Trainer,
+        pl_module: pl.LightningModule,
+        exception: BaseException,
+    ):
+        """Ensure hooks are removed if training raises an exception."""
+        self._remove_hooks()
+
     def _register_hooks(self, pl_module: pl.LightningModule):
-        """Register hooks to capture activations."""
+        """Register hooks to capture up to num_batches activations per layer."""
+        self._active_layers = []
         for name in self.layer_names:
             layer = self._get_layer_by_name(pl_module, name)
             if layer is not None:
-                hook = layer.register_forward_hook(
-                    lambda module, input, output, name=name: self.activations[
-                        name
-                    ].append(output.detach().cpu())
-                )
+                self._active_layers.append(name)
+
+                def _make_hook(layer_name: str):
+                    def _hook(module, inp, output):
+                        if len(self.activations[layer_name]) < self.num_batches:
+                            tensor = (
+                                output[0]
+                                if isinstance(output, (tuple, list))
+                                else output
+                            )
+                            self.activations[layer_name].append(tensor.detach().cpu())
+
+                    return _hook
+
+                hook = layer.register_forward_hook(_make_hook(name))
                 self.hooks.append(hook)
 
-    def _remove_hooks(self):
-        """Remove all hooks."""
+    def _detach_hooks(self):
+        """Detach hook handles without clearing collected activations."""
         for hook in self.hooks:
             hook.remove()
         self.hooks = []
+
+    def _remove_hooks(self):
+        """Remove all hooks and reset collected activations."""
+        self._detach_hooks()
+        self._active_layers = []
         self.activations = {name: [] for name in self.layer_names}
 
     def _get_layer_by_name(self, module: torch.nn.Module, name: str):

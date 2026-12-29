@@ -58,6 +58,23 @@ def _is_hf_hub_model(model_name: str) -> bool:
     return model_name.startswith(("hf-hub:", "hf_hub:", "timm/"))
 
 
+def _is_local_dir_model(model_name: str) -> bool:
+    """Check if a model name refers to a local directory model."""
+    return model_name.startswith(("local-dir:", "local_dir:"))
+
+
+def _normalize_model_name(model_name: str) -> str:
+    """Normalize shorthand HF Hub model names for ``timm.create_model``.
+
+    ``timm.create_model`` requires the ``hf-hub:`` prefix for Hugging Face Hub
+    identifiers, so shorthand ``timm/<repo>`` names are prefixed with
+    ``hf-hub:``.
+    """
+    if model_name.startswith("timm/"):
+        return f"hf-hub:{model_name}"
+    return model_name
+
+
 def get_model_source(model_name: str) -> ModelSource:
     """Get the source tag for a model name.
 
@@ -86,14 +103,15 @@ def get_model_source(model_name: str) -> ModelSource:
 def _validate_timm_model_name(model_name: str) -> None:
     """Raise ValueError if *model_name* is not a known timm model.
 
-    HF Hub names are skipped (they are not in ``timm.list_models()``).
+    HF Hub and local-dir names are skipped (they are not in the timm registry).
     Pretrained-tag suffixes (e.g. ``"resnet50.a1_in1k"``) are stripped
-    before checking, since ``timm.list_models()`` returns untagged names.
+    before checking via ``timm.is_model()``, which also accepts deprecated
+    aliases (e.g. ``"xception"``, ``"convnext_tiny_in22ft1k"``).
     """
-    if _is_hf_hub_model(model_name):
+    if _is_hf_hub_model(model_name) or _is_local_dir_model(model_name):
         return
     base_name = model_name.split(".")[0]
-    if base_name not in timm.list_models():
+    if not timm.is_model(base_name):
         raise ValueError(
             f"Model '{model_name}' not found in timm. "
             f"Use autotimm.list_backbones('*pattern*') to search, "
@@ -121,17 +139,20 @@ def create_backbone(cfg: BackboneConfig | str) -> nn.Module:
     if isinstance(cfg, str):
         cfg = BackboneConfig(model_name=cfg)
 
-    # Skip validation for HF Hub models as they're not in timm.list_models()
+    # Skip validation for HF Hub / local-dir models
     _validate_timm_model_name(cfg.model_name)
+    model_name = _normalize_model_name(cfg.model_name)
 
-    return timm.create_model(
-        cfg.model_name,
-        pretrained=cfg.pretrained,
-        num_classes=cfg.num_classes,
-        drop_rate=cfg.drop_rate,
-        drop_path_rate=cfg.drop_path_rate,
-        **cfg.extra_kwargs,
-    )
+    kwargs: dict[str, Any] = {
+        "pretrained": cfg.pretrained,
+        "num_classes": cfg.num_classes,
+        "drop_rate": cfg.drop_rate,
+    }
+    if cfg.drop_path_rate != 0.0:
+        kwargs["drop_path_rate"] = cfg.drop_path_rate
+    kwargs.update(cfg.extra_kwargs)
+
+    return timm.create_model(model_name, **kwargs)
 
 
 def get_backbone_out_features(backbone: nn.Module) -> int:
@@ -300,18 +321,21 @@ def create_feature_backbone(cfg: FeatureBackboneConfig | str) -> nn.Module:
     if isinstance(cfg, str):
         cfg = FeatureBackboneConfig(model_name=cfg)
 
-    # Skip validation for HF Hub models as they're not in timm.list_models()
+    # Skip validation for HF Hub / local-dir models
     _validate_timm_model_name(cfg.model_name)
+    model_name = _normalize_model_name(cfg.model_name)
 
-    return timm.create_model(
-        cfg.model_name,
-        pretrained=cfg.pretrained,
-        features_only=True,
-        out_indices=cfg.out_indices,
-        drop_rate=cfg.drop_rate,
-        drop_path_rate=cfg.drop_path_rate,
-        **cfg.extra_kwargs,
-    )
+    kwargs: dict[str, Any] = {
+        "pretrained": cfg.pretrained,
+        "features_only": True,
+        "out_indices": cfg.out_indices,
+        "drop_rate": cfg.drop_rate,
+    }
+    if cfg.drop_path_rate != 0.0:
+        kwargs["drop_path_rate"] = cfg.drop_path_rate
+    kwargs.update(cfg.extra_kwargs)
+
+    return timm.create_model(model_name, **kwargs)
 
 
 def get_feature_info(backbone: nn.Module) -> list[dict[str, Any]]:

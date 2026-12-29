@@ -85,8 +85,8 @@ from autotimm import ImageClassifier
 from autotimm.interpretation import explain_prediction
 from PIL import Image
 
-# Load model
-model = ImageClassifier.load_from_checkpoint("model.ckpt", compile_model=False)
+# Load model (compiled checkpoints load cleanly without compile_model=False)
+model = ImageClassifier.load_from_checkpoint("model.ckpt")
 
 # Load image
 image = Image.open("cat.jpg")
@@ -100,6 +100,16 @@ result = explain_prediction(
 )
 
 print(f"Predicted class: {result['predicted_class']}")
+```
+
+!!! tip "Deterministic Hook Cleanup with Context Managers"
+    All interpreter classes (`GradCAM`, `GradCAMPlusPlus`, `IntegratedGradients`, `SmoothGrad`, `AttentionRollout`, `AttentionFlow`), `FeatureVisualizer`, and `BatchProcessor` support the Python context manager protocol (`with ... as ...:`) to guarantee deterministic hook removal (and restoration of `timm` `fused_attn` flags) on exit.
+
+```python
+from autotimm.interpretation import GradCAM
+
+with GradCAM(model, target_layer="backbone.layer4") as cam:
+    heatmap = cam.explain(image, target_class=5)
 ```
 
 ## Interpretation Methods
@@ -167,37 +177,40 @@ heatmap = smooth_explainer.explain(image)
 
 ### Attention Visualization (Vision Transformers)
 
-For Vision Transformers, visualize attention patterns to understand which patches the model focuses on.
+For Vision Transformers, visualize attention patterns to understand which patches the model focuses on. Both `AttentionRollout` and `AttentionFlow` work natively on `timm` Vision Transformers (automatically disabling and restoring `fused_attn` and normalizing output maps to `[0, 1]`) as well as standard `nn.MultiheadAttention` modules:
 
 ```python
+from autotimm import ImageClassifier
 from autotimm.interpretation import AttentionRollout, AttentionFlow
 
-# Attention Rollout (recursive aggregation)
-rollout = AttentionRollout(vit_model, head_fusion='mean')
-attention_map = rollout.explain(image)
+vit_model = ImageClassifier(backbone="vit_base_patch16_224", num_classes=10)
+
+# Attention Rollout (recursive aggregation) with deterministic cleanup
+with AttentionRollout(vit_model, head_fusion="mean") as rollout:
+    attention_map = rollout.explain(image)
 
 # Attention Flow (patch-to-patch attention)
-flow = AttentionFlow(vit_model, target_patch=0)
-flow_map = flow.explain(image)
+with AttentionFlow(vit_model, target_patch=0) as flow:
+    flow_map = flow.explain(image)
 ```
 
-**Best for**: Vision Transformers, understanding attention patterns, patch-level analysis
+**Best for**: Vision Transformers (`timm` ViTs and `nn.MultiheadAttention`), understanding attention patterns, patch-level analysis
 
 ## Task-Specific Interpretation
 
-### Object Detection
+### Object Detection & Instance Segmentation
 
-Explain individual detections with bounding box highlighting:
+`explain_detection()` natively supports `ObjectDetector`, `YOLOXDetector`, and `InstanceSegmentor` to explain individual detections with bounding box highlighting:
 
 ```python
 from autotimm.interpretation import explain_detection
 
 results = explain_detection(
-    detector_model,
+    detector_model,   # ObjectDetector, YOLOXDetector, or InstanceSegmentor
     image,
-    method='gradcam',
+    method="gradcam",
     detection_threshold=0.5,
-    save_path='detection_explanation.png'
+    save_path="detection_explanation.png",
 )
 ```
 
@@ -482,25 +495,42 @@ For interpretation issues, see the [Troubleshooting - Interpretation](../../trou
 
 See the complete examples:
 
-- `examples/interpretation/interpretation_demo.py` - Basic interpretation methods
-- `examples/interpretation/interpretation_phase2_demo.py` - Advanced methods and task-specific adapters
-- `examples/interpretation/interpretation_phase3_demo.py` - Training integration and feature visualization
+- `examples/interpretation/interpretation_demo.py` - GradCAM, GradCAM++, Integrated Gradients, Attention Rollout, and feature visualization
 - `examples/interpretation/interpretation_metrics_demo.py` - Quantitative evaluation of explanation quality
+- `examples/interpretation/interactive_visualization_demo.py` - Interactive Plotly visualizations and dashboards
+- `examples/interpretation/comprehensive_interpretation_tutorial.ipynb` - End-to-end Jupyter tutorial across all vision tasks
 
 ## Command-Line Interpretation
 
-Run interpretation methods directly from the command line without writing Python code:
+Run interpretation methods directly from the unified `autotimm interpret` CLI (or `python -m autotimm.cli.interpret_cli`) across classification, detection, and segmentation tasks:
 
 ```bash
-python -m autotimm.cli.interpret_cli \
+# Image classification
+autotimm interpret \
     --checkpoint path/to/checkpoint.ckpt \
     --image path/to/image.jpg \
     --methods gradcam,gradcampp,integrated_gradients,smoothgrad \
     --output-dir ./interpretations \
     --task-class ImageClassifier
+
+# Object detection / YOLOX / Instance segmentation (gradcam, gradcampp)
+autotimm interpret \
+    --checkpoint path/to/detector.ckpt \
+    --image path/to/street.jpg \
+    --methods gradcam,gradcampp \
+    --output-dir ./interpretations \
+    --task-class ObjectDetector
+
+# Semantic segmentation (gradcam, gradcampp)
+autotimm interpret \
+    --checkpoint path/to/segmentor.ckpt \
+    --image path/to/scene.jpg \
+    --methods gradcam,gradcampp \
+    --output-dir ./interpretations \
+    --task-class SemanticSegmentor
 ```
 
-This outputs JSON to stdout with heatmap file paths and the predicted class:
+Supported `--task-class` values: `ImageClassifier`, `ObjectDetector`, `YOLOXDetector`, `InstanceSegmentor`, and `SemanticSegmentor`. This outputs JSON to stdout with heatmap file paths and the predicted class:
 
 ```json
 {

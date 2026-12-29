@@ -39,8 +39,17 @@ class GradCAM(BaseInterpreter):
         model: torch.nn.Module,
         target_layer: str | torch.nn.Module | None = None,
         use_cuda: bool = True,
+        device: torch.device | str | None = None,
+        *,
+        _preserve_model_state: bool = False,
     ):
-        super().__init__(model, target_layer, use_cuda)
+        super().__init__(
+            model,
+            target_layer,
+            use_cuda,
+            device=device,
+            _preserve_model_state=_preserve_model_state,
+        )
 
     def explain(
         self,
@@ -59,56 +68,63 @@ class GradCAM(BaseInterpreter):
         Returns:
             Heatmap as numpy array. If normalize=True, values in [0, 1]
         """
-        # Register hooks
         self._register_hooks()
+        try:
+            with torch.enable_grad():
+                # Preprocess image (never mutate caller's tensor in-place)
+                input_tensor = self._preprocess_image(image)
+                input_tensor = input_tensor.detach().clone().requires_grad_(True)
 
-        # Preprocess image
-        input_tensor = self._preprocess_image(image)
-        input_tensor.requires_grad = True
+                # Forward pass
+                output = self.model(input_tensor)
 
-        # Forward pass
-        output = self.model(input_tensor)
+                # Handle different output formats
+                if isinstance(output, dict):
+                    output = output.get(
+                        "logits", output.get("output", next(iter(output.values())))
+                    )
 
-        # Handle different output formats
-        if isinstance(output, dict):
-            # For AutoTimm models that return dict
-            output = output.get("logits", output.get("output", output))
+                # Get target class
+                if target_class is None:
+                    if output.ndim == 4:
+                        target_class = int(
+                            output.mean(dim=(2, 3)).argmax(dim=1).item()
+                        )
+                    else:
+                        target_class = int(output.argmax(dim=1).item())
 
-        # Get target class
-        if target_class is None:
-            target_class = output.argmax(dim=1).item()
+                # Backward pass for target class
+                self.model.zero_grad()
 
-        # Backward pass for target class
-        self.model.zero_grad()
+                # Create one-hot output for target class
+                one_hot = torch.zeros_like(output)
+                if output.ndim == 4:
+                    one_hot[0, target_class, :, :] = 1
+                else:
+                    one_hot[0, target_class] = 1
 
-        # Create one-hot output for target class
-        one_hot = torch.zeros_like(output)
-        one_hot[0, target_class] = 1
+                # Backward
+                output.backward(gradient=one_hot, retain_graph=False)
 
-        # Backward
-        output.backward(gradient=one_hot, retain_graph=False)
+                # Generate CAM: weight by global average pooling of gradients
+                weights = self.gradients.mean(dim=(2, 3), keepdim=True)
 
-        # Generate CAM
-        # Weight by global average pooling of gradients
-        weights = self.gradients.mean(dim=(2, 3), keepdim=True)
+                # Weighted combination of forward activation maps
+                cam = (weights * self.activations).sum(dim=1, keepdim=True)
 
-        # Weighted combination of forward activation maps
-        cam = (weights * self.activations).sum(dim=1, keepdim=True)
+                # Apply ReLU to focus on positive influences
+                cam = F.relu(cam)
 
-        # Apply ReLU to focus on positive influences
-        cam = F.relu(cam)
+                # Normalize if requested
+                if normalize:
+                    cam = self._normalize_cam(cam)
 
-        # Normalize if requested
-        if normalize:
-            cam = self._normalize_cam(cam)
+                # Preserve 2D shape (H, W) even for 1x1 or 1xW spatial maps
+                heatmap = cam[0, 0].detach().cpu().numpy()
 
-        # Remove hooks
-        self._remove_hooks()
-
-        # Convert to numpy
-        heatmap = cam.squeeze().cpu().numpy()
-
-        return heatmap
+            return heatmap
+        finally:
+            self._remove_hooks()
 
     def _normalize_cam(self, cam: torch.Tensor) -> torch.Tensor:
         """
@@ -181,8 +197,17 @@ class GradCAMPlusPlus(GradCAM):
         model: torch.nn.Module,
         target_layer: str | torch.nn.Module | None = None,
         use_cuda: bool = True,
+        device: torch.device | str | None = None,
+        *,
+        _preserve_model_state: bool = False,
     ):
-        super().__init__(model, target_layer, use_cuda)
+        super().__init__(
+            model,
+            target_layer,
+            use_cuda,
+            device=device,
+            _preserve_model_state=_preserve_model_state,
+        )
 
     def explain(
         self,
@@ -201,66 +226,78 @@ class GradCAMPlusPlus(GradCAM):
         Returns:
             Heatmap as numpy array. If normalize=True, values in [0, 1]
         """
-        # Register hooks
         self._register_hooks()
+        try:
+            with torch.enable_grad():
+                # Preprocess image (never mutate caller's tensor in-place)
+                input_tensor = self._preprocess_image(image)
+                input_tensor = input_tensor.detach().clone().requires_grad_(True)
 
-        # Preprocess image
-        input_tensor = self._preprocess_image(image)
-        input_tensor.requires_grad = True
+                # Forward pass
+                output = self.model(input_tensor)
 
-        # Forward pass
-        output = self.model(input_tensor)
+                # Handle different output formats
+                if isinstance(output, dict):
+                    output = output.get(
+                        "logits", output.get("output", next(iter(output.values())))
+                    )
 
-        # Handle different output formats
-        if isinstance(output, dict):
-            output = output.get("logits", output.get("output", output))
+                # Get target class
+                if target_class is None:
+                    if output.ndim == 4:
+                        target_class = int(
+                            output.mean(dim=(2, 3)).argmax(dim=1).item()
+                        )
+                    else:
+                        target_class = int(output.argmax(dim=1).item())
 
-        # Get target class
-        if target_class is None:
-            target_class = output.argmax(dim=1).item()
+                # Backward pass
+                self.model.zero_grad()
 
-        # Backward pass
-        self.model.zero_grad()
+                # Create one-hot output for target class
+                one_hot = torch.zeros_like(output)
+                if output.ndim == 4:
+                    one_hot[0, target_class, :, :] = 1
+                else:
+                    one_hot[0, target_class] = 1
 
-        # Create one-hot output for target class
-        one_hot = torch.zeros_like(output)
-        one_hot[0, target_class] = 1
+                # Backward
+                output.backward(gradient=one_hot, retain_graph=False)
 
-        # Backward
-        output.backward(gradient=one_hot, retain_graph=True)
+                # GradCAM++ weighting using positive gradients and non-negative
+                # activations so pre-ReLU negative activations cannot cancel
+                # 2 * grad_2 and blow up alpha.
+                relu_grad = F.relu(self.gradients)
+                grad_2 = relu_grad.pow(2)
+                grad_3 = relu_grad.pow(3)
 
-        # GradCAM++ weighting
-        # Calculate alpha weights
-        grad_2 = self.gradients.pow(2)
-        grad_3 = self.gradients.pow(3)
+                sum_activations = F.relu(self.activations).sum(
+                    dim=(2, 3), keepdim=True
+                )
 
-        # Sum activations over spatial dimensions
-        sum_activations = self.activations.sum(dim=(2, 3), keepdim=True)
+                alpha_num = grad_2
+                alpha_denom = 2 * grad_2 + sum_activations * grad_3
+                alpha_denom = torch.where(
+                    alpha_denom != 0.0, alpha_denom, torch.ones_like(alpha_denom)
+                )
+                alpha = alpha_num / alpha_denom
 
-        # Alpha calculation
-        alpha_num = grad_2
-        alpha_denom = 2 * grad_2 + sum_activations * grad_3 + 1e-8
-        alpha = alpha_num / alpha_denom
+                # Weights calculation
+                weights = (alpha * relu_grad).sum(dim=(2, 3), keepdim=True)
 
-        # Weights calculation
-        # Only consider positive gradients
-        relu_grad = F.relu(self.gradients)
-        weights = (alpha * relu_grad).sum(dim=(2, 3), keepdim=True)
+                # Weighted combination
+                cam = (weights * self.activations).sum(dim=1, keepdim=True)
 
-        # Weighted combination
-        cam = (weights * self.activations).sum(dim=1, keepdim=True)
+                # Apply ReLU
+                cam = F.relu(cam)
 
-        # Apply ReLU
-        cam = F.relu(cam)
+                # Normalize if requested
+                if normalize:
+                    cam = self._normalize_cam(cam)
 
-        # Normalize if requested
-        if normalize:
-            cam = self._normalize_cam(cam)
+                # Preserve 2D shape (H, W) even for 1x1 or 1xW spatial maps
+                heatmap = cam[0, 0].detach().cpu().numpy()
 
-        # Remove hooks
-        self._remove_hooks()
-
-        # Convert to numpy
-        heatmap = cam.squeeze().cpu().numpy()
-
-        return heatmap
+            return heatmap
+        finally:
+            self._remove_hooks()

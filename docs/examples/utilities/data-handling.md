@@ -1,70 +1,100 @@
 ---
-description: Runnable AutoTimm examples for dataset loading, torchvision and albumentations augmentations, and class-balanced sampling.
+description: Runnable AutoTimm examples for dataset loading, TransformConfig, image_backend selection, rectangular image sizes, and class-balanced sampling.
 ---
 
 # Data Handling Examples
 
-This page demonstrates data loading, augmentation, and balanced sampling techniques.
+Runnable examples for class-balanced sampling, unified transform configuration (`TransformConfig`), image decoding backends (`image_backend`), and rectangular image sizing.
 
 ## Balanced Sampling
 
-Handle imbalanced datasets with weighted sampling.
+**Script:** [`examples/data_training/balanced_sampling.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/data_training/balanced_sampling.py)
+
+Handle class-imbalanced datasets automatically with `balanced_sampling=True` (uses `WeightedRandomSampler`), macro F1 monitoring, and confusion matrix logging:
 
 ```python
-import autotimm as at  # recommended alias
-from autotimm import ImageDataModule
+from autotimm import (
+    AutoTrainer,
+    ImageClassifier,
+    ImageDataModule,
+    LoggerConfig,
+    LoggingConfig,
+)
 
+data = ImageDataModule(
+    data_dir="/path/to/imbalanced/dataset",
+    image_size=224,
+    batch_size=32,
+    num_workers=4,
+    image_backend="auto",  # Options: "auto", "pil", "opencv"
+    balanced_sampling=True,  # Oversamples minority classes automatically
+    persistent_workers=True,
+)
+data.setup("fit")
+print(data.summary())
 
-def main():
-    data = ImageDataModule(
-        data_dir="./imbalanced_dataset",
-        balanced_sampling=True,  # Oversamples minority classes
-    )
+model = ImageClassifier(
+    backbone="efficientnet_b0",
+    num_classes=data.num_classes,
+    metrics="default",  # Logs Accuracy + macro F1 (val/f1)
+    logging_config=LoggingConfig(
+        log_learning_rate=True,
+        log_gradient_norm=False,
+        log_confusion_matrix=True,
+    ),
+    lr=1e-3,
+    scheduler="cosine",
+    label_smoothing=0.1,
+    compile_model="auto",
+)
 
-
-if __name__ == "__main__":
-    main()
+trainer = AutoTrainer(
+    max_epochs=30,
+    logger=[LoggerConfig(backend="tensorboard", params={"save_dir": "lightning_logs"})],
+    checkpoint_monitor="val/f1",
+    checkpoint_mode="max",
+)
+trainer.fit(model, datamodule=data)
 ```
-
-This feature automatically computes class weights and uses a `WeightedRandomSampler` to ensure balanced training batches even when your dataset has imbalanced class distributions.
 
 ---
 
-## Albumentations (Strong Augmentation)
+## Unified Transforms (`TransformConfig`) & `image_backend`
 
-Use strong augmentations with albumentations preset.
+Configure torchvision or Albumentations pipelines, image decoding backends (`"auto"`, `"pil"`, `"opencv"`), and square or rectangular `image_size=(height, width)` through `TransformConfig`:
 
 ```python
-from autotimm import ImageDataModule
+from autotimm import ImageDataModule, TransformConfig
 
+# Albumentations with OpenCV decoding (fast numpy pipeline)
+albu_config = TransformConfig(
+    backend="albumentations",
+    preset="strong",  # Options: "default", "light", "strong"
+    image_backend="opencv",  # "auto" selects opencv for albumentations, pil for torchvision
+    image_size=(256, 320),  # Accepts int (e.g. 224) or rectangular (height, width)
+    use_timm_config=True,
+)
 
-def main():
-    data = ImageDataModule(
-        data_dir="./data",
-        dataset_name="CIFAR10",
-        transform_backend="albumentations",
-        augmentation_preset="strong",
-    )
-
-
-if __name__ == "__main__":
-    main()
+data = ImageDataModule(
+    data_dir="./dataset",
+    batch_size=32,
+    num_workers=4,
+    transform_config=albu_config,
+    backbone="efficientnet_b3",
+)
 ```
 
-The `strong` preset includes:
-- Random resized crop
-- Horizontal flip
-- Color jitter
-- Random brightness/contrast
-- Random rotation
-- Cutout/CoarseDropout
-- Normalization
+| `image_backend` | Behavior | Best For |
+|-----------------|----------|----------|
+| `"auto"` (default) | Uses OpenCV with `backend="albumentations"`, PIL with `backend="torchvision"` | Most workflows |
+| `"pil"` | Decodes images with Pillow (`PIL.Image`) | Torchvision pipelines, grayscale/EXIF handling |
+| `"opencv"` | Decodes directly to RGB NumPy arrays via OpenCV | High-throughput Albumentations pipelines |
 
 ---
 
 ## Custom Albumentations Pipeline
 
-Define custom transforms for maximum control:
+Pass custom Albumentations pipelines when built-in presets are not enough:
 
 ```python
 import albumentations as A
@@ -72,7 +102,7 @@ from albumentations.pytorch import ToTensorV2
 from autotimm import ImageDataModule
 
 custom_train = A.Compose([
-    A.RandomResizedCrop(height=224, width=224),
+    A.RandomResizedCrop(size=(224, 224)),
     A.HorizontalFlip(p=0.5),
     A.ColorJitter(brightness=0.3, contrast=0.3, saturation=0.3, p=0.8),
     A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
@@ -89,6 +119,7 @@ custom_val = A.Compose([
 data = ImageDataModule(
     data_dir="./dataset",
     transform_backend="albumentations",
+    image_backend="opencv",
     train_transforms=custom_train,
     eval_transforms=custom_val,
 )
@@ -96,40 +127,19 @@ data = ImageDataModule(
 
 ---
 
-## Data Module Configuration
-
-Key configuration options:
-
-```python
-from autotimm import ImageDataModule
-
-data = ImageDataModule(
-    data_dir="./data",
-    dataset_name="CIFAR10",  # or None for folder structure
-    image_size=224,
-    batch_size=32,
-    num_workers=4,
-    transform_backend="albumentations",  # or "torchvision"
-    augmentation_preset="strong",  # "default", "light", or None
-    balanced_sampling=False,  # Enable for imbalanced datasets
-    val_split=0.1,
-)
-
-data.setup("fit")
-print(f"Classes: {data.num_classes}, Training: {len(data.train_dataset)}")
-```
-
----
+> [!NOTE]
+> **Deprecated Albumentations scripts:** `albumentations_cifar10.py` and `albumentations_custom_folder.py` have been moved to [`examples/deprecated/`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/deprecated/README.md). Use `TransformConfig(backend="albumentations", image_backend=...)` directly as shown in [`getting_started/classify_cifar10.py`](../tasks/classification.md#cifar-10-classification), [`getting_started/classify_custom_folder.py`](../tasks/classification.md#custom-folder-dataset), and [`data_training/preset_manager.py`](training-utilities.md#transform-backend-recommendation).
 
 ## Running Examples
 
 ```bash
 python examples/data_training/balanced_sampling.py
-python examples/data_training/albumentations_cifar10.py
-python examples/data_training/albumentations_custom_folder.py
+python examples/data_training/preset_manager.py
+python examples/getting_started/classify_custom_folder.py
 ```
 
 **See Also:**
 
+- [CSV Data Loading Examples](csv-data-loading.md) - CSV classification, detection, semantic & instance segmentation
 - [Transforms User Guide](../../user-guide/data-loading/transforms.md) - Full transform documentation
 - [Data Loading Guide](../../user-guide/data-loading/index.md) - Complete data loading options

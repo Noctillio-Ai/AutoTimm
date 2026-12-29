@@ -46,8 +46,9 @@ Generate GradCAM heatmap for an image.
 **Example:**
 
 ```python
-explainer = GradCAM(model, target_layer="backbone.layer4")
-heatmap = explainer.explain(image, target_class=5)
+# Recommended: use as a context manager for deterministic hook cleanup
+with GradCAM(model, target_layer="backbone.layer4") as cam:
+    heatmap = cam.explain(image, target_class=5)
 ```
 
 #### `explain_batch(images, target_classes=None, batch_size=32)`
@@ -253,15 +254,13 @@ Generate smoothed attribution map.
 **Example:**
 
 ```python
-# Smooth GradCAM
-base = GradCAM(model)
-smooth = SmoothGrad(base, noise_level=0.15, num_samples=50)
-heatmap = smooth.explain(image)
+# Smooth GradCAM with automatic hook cleanup via context manager
+with SmoothGrad(GradCAM(model), noise_level=0.15, num_samples=50) as smooth:
+    heatmap = smooth.explain(image)
 
 # Smooth Integrated Gradients
-base_ig = IntegratedGradients(model)
-smooth_ig = SmoothGrad(base_ig, noise_level=0.10, num_samples=30)
-attribution = smooth_ig.explain(image)
+with SmoothGrad(IntegratedGradients(model), noise_level=0.10, num_samples=30) as smooth_ig:
+    attribution = smooth_ig.explain(image)
 ```
 
 **Trade-offs:**
@@ -274,7 +273,10 @@ attribution = smooth_ig.explain(image)
 
 ## Attention Visualization
 
-For Vision Transformers (ViTs).
+For Vision Transformers (ViTs). Both `AttentionRollout` and `AttentionFlow` natively support:
+
+- **`timm` Vision Transformers** (e.g., `ImageClassifier(backbone="vit_base_patch16_224", ...)`): Automatically disables `fused_attn` during forward passes to capture attention weights, restores original `fused_attn` flags on cleanup/context exit, and normalizes maps to `[0, 1]`.
+- **`nn.MultiheadAttention` modules**: Hooks PyTorch's native multi-head attention layers directly.
 
 ### Class: `AttentionRollout`
 
@@ -293,7 +295,7 @@ explainer = AttentionRollout(
 
 **Parameters:**
 
-- `model` (nn.Module): Vision Transformer model
+- `model` (nn.Module): Vision Transformer model (`timm` ViT or `nn.MultiheadAttention` model)
 - `head_fusion` (str): How to fuse multi-head attention. Options: `'mean'` (average across heads, default), `'max'` (maximum across heads), `'min'` (minimum across heads)
 - `discard_ratio` (float): Fraction of lowest attentions to discard (0.0-1.0)
 - `use_cuda` (bool): Whether to use CUDA
@@ -302,23 +304,24 @@ explainer = AttentionRollout(
 
 #### `explain(image, discard_cls_token=True)`
 
-Generate attention rollout map.
+Generate attention rollout map normalized to `[0, 1]`.
 
 **Parameters:**
 - `image`: Input image
 - `discard_cls_token` (bool): Whether to discard CLS token attention
 
 **Returns:**
-- `np.ndarray`: Attention map of shape (H, W)
+- `np.ndarray`: Attention map of shape (H, W) with values in `[0, 1]`
 
 **Example:**
 
 ```python
-from transformers import ViTForImageClassification
+from autotimm import ImageClassifier
+from autotimm.interpretation import AttentionRollout
 
-vit_model = ViTForImageClassification.from_pretrained("google/vit-base-patch16-224")
-explainer = AttentionRollout(vit_model, head_fusion='mean')
-attention_map = explainer.explain(image)
+vit_model = ImageClassifier(backbone="vit_base_patch16_224", num_classes=10)
+with AttentionRollout(vit_model, head_fusion="mean") as rollout:
+    attention_map = rollout.explain(image)
 ```
 
 ### Class: `AttentionFlow`
@@ -337,7 +340,7 @@ explainer = AttentionFlow(
 
 **Parameters:**
 
-- `model`: Vision Transformer model
+- `model`: Vision Transformer model (`timm` ViT or `nn.MultiheadAttention` model)
 - `target_patch` (int): Source patch index to track
 - `use_cuda`: Whether to use CUDA
 
@@ -345,7 +348,7 @@ explainer = AttentionFlow(
 
 #### `explain(image)`
 
-Generate attention flow map from target patch.
+Generate attention flow map from target patch, normalized to `[0, 1]`.
 
 **Returns:**
 - `np.ndarray`: Flow map showing where attention flows from target patch
@@ -354,14 +357,14 @@ Generate attention flow map from target patch.
 
 ```python
 # Track attention from CLS token
-flow_cls = AttentionFlow(vit_model, target_patch=0)
-flow_map = flow_cls.explain(image)
+with AttentionFlow(vit_model, target_patch=0) as flow_cls:
+    flow_map = flow_cls.explain(image)
 
 # Track attention from center patch
 num_patches = 196  # 14x14 for 224x224 image with 16x16 patches
 center_patch = num_patches // 2
-flow_center = AttentionFlow(vit_model, target_patch=center_patch)
-flow_map_center = flow_center.explain(image)
+with AttentionFlow(vit_model, target_patch=center_patch) as flow_center:
+    flow_map_center = flow_center.explain(image)
 ```
 
 ---

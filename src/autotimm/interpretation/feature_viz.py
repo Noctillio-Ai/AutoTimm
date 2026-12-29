@@ -7,6 +7,11 @@ from matplotlib import gridspec
 from PIL import Image
 from torch import nn
 
+from autotimm.interpretation._image_utils import (
+    to_display_rgb_uint8,
+    to_rgb_pil,
+)
+
 
 class FeatureVisualizer:
     """
@@ -156,14 +161,14 @@ class FeatureVisualizer:
             self.features[layer_name] = output.detach()
 
         handle = layer.register_forward_hook(hook)
-
-        # Forward pass
-        with torch.inference_mode():
-            input_tensor = self._preprocess_image(image)
-            self.model(input_tensor)
-
-        # Remove hook
-        handle.remove()
+        try:
+            # Forward pass
+            with torch.inference_mode():
+                input_tensor = self._preprocess_image(image)
+                self.model(input_tensor)
+        finally:
+            # Always remove hook even if forward pass raises
+            handle.remove()
 
         return self.features[layer_name]
 
@@ -195,7 +200,7 @@ class FeatureVisualizer:
 
         stats = {
             "mean": features.mean().item(),
-            "std": features.std().item(),
+            "std": features.std(unbiased=features.numel() > 1).item(),
             "sparsity": (features == 0).float().mean().item(),
             "max": features.max().item(),
             "min": features.min().item(),
@@ -300,8 +305,8 @@ class FeatureVisualizer:
         """
         features = self.get_features(image, layer_name)
 
-        # Compute mean activation per channel
-        channel_means = features.mean(dim=(2, 3)).squeeze()  # (C,)
+        # Compute mean activation per channel (keeps 1D shape (C,) even when C=1)
+        channel_means = features.mean(dim=(2, 3))[0]  # (C,)
 
         # Get top-k
         top_values, top_indices = torch.topk(
@@ -355,15 +360,27 @@ class FeatureVisualizer:
         input_tensor = self._preprocess_image(image)
         img_h, img_w = input_tensor.shape[2:]
 
-        # Occlusion parameters
-        patch_size = 16
-        stride = 8
+        # Occlusion parameters covering full [0, img_h) x [0, img_w) range
+        patch_size = min(16, img_h, img_w)
+        stride = max(1, min(8, patch_size // 2))
 
-        # Compute sensitivity map
-        sensitivity = np.zeros((img_h, img_w))
+        def _patch_starts(dim: int, p: int, s: int) -> list[int]:
+            if dim <= p:
+                return [0]
+            starts = list(range(0, dim - p + 1, s))
+            if starts[-1] != dim - p:
+                starts.append(dim - p)
+            return starts
 
-        for y in range(0, img_h - patch_size, stride):
-            for x in range(0, img_w - patch_size, stride):
+        y_starts = _patch_starts(img_h, patch_size, stride)
+        x_starts = _patch_starts(img_w, patch_size, stride)
+
+        # Accumulate sensitivity across overlapping patches and average
+        sensitivity_sum = np.zeros((img_h, img_w), dtype=np.float64)
+        counts = np.zeros((img_h, img_w), dtype=np.float64)
+
+        for y in y_starts:
+            for x in x_starts:
                 # Create occluded image
                 occluded = input_tensor.clone()
                 occluded[:, :, y : y + patch_size, x : x + patch_size] = 0
@@ -374,13 +391,15 @@ class FeatureVisualizer:
                     0, channel, position[0], position[1]
                 ].item()
 
-                # Compute sensitivity
-                sensitivity[y : y + patch_size, x : x + patch_size] = (
+                # Accumulate sensitivity
+                sensitivity_sum[y : y + patch_size, x : x + patch_size] += (
                     baseline_activation - occluded_activation
                 )
+                counts[y : y + patch_size, x : x + patch_size] += 1.0
+
+        sensitivity = np.abs(sensitivity_sum / np.maximum(counts, 1.0))
 
         # Normalize
-        sensitivity = np.abs(sensitivity)
         if sensitivity.max() > 0:
             sensitivity = sensitivity / sensitivity.max()
 
@@ -389,9 +408,7 @@ class FeatureVisualizer:
             fig, axes = plt.subplots(1, 2, figsize=(10, 5))
 
             # Original image
-            img_np = input_tensor.squeeze().cpu().numpy().transpose(1, 2, 0)
-            if img_np.max() <= 1.0:
-                img_np = (img_np * 255).astype(np.uint8)
+            img_np = to_display_rgb_uint8(input_tensor)
             axes[0].imshow(img_np)
             axes[0].set_title("Original Image")
             axes[0].axis("off")
@@ -419,14 +436,15 @@ class FeatureVisualizer:
         num_channels = features.shape[1]
 
         if sort_by == "activation":
-            # Sort by mean activation
-            channel_means = features.mean(dim=(2, 3)).squeeze()
+            # Sort by mean activation (keeps 1D shape (C,) even when C=1)
+            channel_means = features.mean(dim=(2, 3))[0]
             _, indices = torch.topk(channel_means, k=min(num_features, num_channels))
             return indices.tolist()
 
         elif sort_by == "variance":
-            # Sort by variance
-            channel_vars = features.var(dim=(2, 3)).squeeze()
+            # Sort by spatial variance (avoid NaN when H * W == 1)
+            unbiased = (features.shape[2] * features.shape[3]) > 1
+            channel_vars = features.var(dim=(2, 3), unbiased=unbiased)[0]
             _, indices = torch.topk(channel_vars, k=min(num_features, num_channels))
             return indices.tolist()
 
@@ -454,22 +472,39 @@ class FeatureVisualizer:
     ) -> torch.Tensor:
         """Preprocess image to tensor."""
         if isinstance(image, torch.Tensor):
-            if image.ndim == 3:
-                image = image.unsqueeze(0)
-            return image.to(self.device)
+            tensor = image.detach().clone()
+            if tensor.ndim == 3:
+                tensor = tensor.unsqueeze(0)
+            return tensor.to(self.device)
 
-        if isinstance(image, np.ndarray):
-            if image.dtype in [np.float32, np.float64]:
-                if image.max() <= 1.0:
-                    image = (image * 255).astype(np.uint8)
-            image = Image.fromarray(image)
+        pil_image = to_rgb_pil(image)
 
         # Convert PIL to tensor
         import torchvision.transforms as T
 
         transform = T.Compose([T.ToTensor()])
-        tensor = transform(image).unsqueeze(0)
+        tensor = transform(pil_image).unsqueeze(0)
         return tensor.to(self.device)
+
+    def _remove_hooks(self):
+        """Remove all registered hooks."""
+        for hook in self._hooks:
+            hook.remove()
+        self._hooks = []
+
+    def __enter__(self):
+        """Enter context manager."""
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """Remove hooks when exiting context manager."""
+        self._remove_hooks()
+        return False
+
+    def __del__(self):
+        """Cleanup hooks on deletion."""
+        if hasattr(self, "_hooks"):
+            self._remove_hooks()
 
 
 __all__ = [

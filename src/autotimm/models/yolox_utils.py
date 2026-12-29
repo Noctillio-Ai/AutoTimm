@@ -501,6 +501,16 @@ def load_yolox_pretrained(
 
     import torch
 
+    if source is False:
+        raise ValueError(
+            "source=False cannot be used to load pretrained weights; "
+            "pass True, a local file path, or a URL."
+        )
+    if isinstance(source, str) and not source.strip():
+        raise ValueError(
+            "source must be True, a local file path, or a URL; got an empty string."
+        )
+
     if source is True:
         if model_name == "yolox-nano":
             raise ValueError(

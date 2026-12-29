@@ -4,12 +4,17 @@
 #   autotimm fit --config examples/cli/classification.yaml
 #   autotimm fit --config examples/cli/classification.yaml --trainer.fast_dev_run true
 #   autotimm fit --config examples/cli/classification.yaml --model.init_args.lr 0.001
+#   autotimm fit --config examples/cli/classification.yaml --trainer.devices "[0, 1]"
+#   autotimm validate --config examples/cli/classification.yaml --ckpt_path best.ckpt
+#   autotimm predict --config examples/cli/classification.yaml --ckpt_path best.ckpt
 
 model:
   class_path: autotimm.ImageClassifier
   init_args:
     backbone: resnet18
     num_classes: 10
+    metrics: default
+    compile_model: auto
 
 data:
   class_path: autotimm.ImageDataModule
@@ -18,12 +23,13 @@ data:
     data_dir: ./data
     batch_size: 32
     image_size: 224
+    image_backend: auto  # Options: auto, pil, opencv
     num_workers: 4
 
 trainer:
   max_epochs: 10
   accelerator: auto
-  devices: auto
+  devices: auto  # Or explicit GPU indices, e.g. [0, 1]
   precision: 32
   fast_dev_run: false
   enable_checkpointing: false

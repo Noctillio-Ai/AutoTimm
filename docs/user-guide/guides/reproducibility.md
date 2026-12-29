@@ -107,7 +107,7 @@ model = ImageClassifier(
 
 ### 2. Trainer-Level Seeding
 
-Seeds before training starts:
+Seeds before training starts and forwards `deterministic` (`bool` or `"warn"`) directly to PyTorch Lightning's `pl.Trainer`:
 
 ```python
 from autotimm import AutoTrainer
@@ -115,7 +115,7 @@ from autotimm import AutoTrainer
 trainer = AutoTrainer(
     max_epochs=10,
     seed=42,
-    deterministic=True,
+    deterministic=True,   # forwarded to pl.Trainer (True, False, or "warn")
 )
 ```
 
@@ -210,8 +210,8 @@ trainer = AutoTrainer(
 
 **What it does:**
 
-- Enables cuDNN benchmark mode
-- Allows non-deterministic algorithms
+- Enables cuDNN benchmark mode (`torch.backends.cudnn.benchmark = True`, `deterministic = False`)
+- Explicitly calls `torch.use_deterministic_algorithms(False)` so toggling `deterministic=False` after an earlier `deterministic=True` call cleanly resets PyTorch's global state
 - Still seeds random number generators
 
 **Pros:**
@@ -507,7 +507,6 @@ Expected training time impact:
 See complete working examples in the repository:
 
 - `examples/utilities/reproducibility.py` - Comprehensive examples (9 patterns)
-- `examples/utilities/test_seeding.py` - Seeding verification tests
 
 ## API Reference
 

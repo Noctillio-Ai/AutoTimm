@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import datetime as _dt
 import getpass
 from typing import Any
@@ -21,11 +22,56 @@ from autotimm.core.utils import seed_everything
 from autotimm.data.transform_config import TransformConfig
 from autotimm.heads import ClassificationHead
 from autotimm.losses import get_loss_registry
+from autotimm.tasks._utils import (
+    CompiledCheckpointMixin,
+    _apply_torch_compile,
+    _resolve_metrics_arg,
+    _sanitize_component_hparam,
+    _sanitize_hparam_kwargs,
+    _temporary_eval_mode,
+    _validate_compile_model,
+    _validate_finetuning_args,
+    build_param_groups,
+    create_optimizer,
+    create_scheduler,
+)
 from autotimm.tasks.backbone_freeze_mixin import BackboneFreezeMixin
 from autotimm.tasks.preprocessing_mixin import PreprocessingMixin
 
+_PROBABILITY_METRIC_NAMES: frozenset[str] = frozenset(
+    {
+        "AUROC",
+        "BinaryAUROC",
+        "MulticlassAUROC",
+        "MultilabelAUROC",
+        "AveragePrecision",
+        "BinaryAveragePrecision",
+        "MulticlassAveragePrecision",
+        "MultilabelAveragePrecision",
+        "CalibrationError",
+        "BinaryCalibrationError",
+        "MulticlassCalibrationError",
+        "ROC",
+        "BinaryROC",
+        "MulticlassROC",
+        "MultilabelROC",
+        "PrecisionRecallCurve",
+        "BinaryPrecisionRecallCurve",
+        "MulticlassPrecisionRecallCurve",
+        "MultilabelPrecisionRecallCurve",
+        "MultilabelRankingAveragePrecision",
+        "MultilabelRankingLoss",
+        "MultilabelCoverageError",
+    }
+)
 
-class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule):
+
+class ImageClassifier(
+    PreprocessingMixin,
+    BackboneFreezeMixin,
+    CompiledCheckpointMixin,
+    pl.LightningModule,
+):
     """End-to-end image classifier backed by a timm backbone.
 
     Parameters:
@@ -39,22 +85,26 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
             - A string from the loss registry (e.g., 'cross_entropy', 'bce', 'mse')
             - An instance of nn.Module (custom loss)
             - None (uses default: CrossEntropyLoss for multi-class, BCEWithLogitsLoss for multi-label)
-        metrics: A :class:`MetricManager` instance or list of :class:`MetricConfig`
-            objects. Optional - if ``None``, no metrics will be computed during training.
-            This is useful for inference-only scenarios.
+        metrics: A :class:`MetricManager` instance, list of :class:`MetricConfig`
+            objects, ``"default"`` for sensible classification defaults
+            (Accuracy + macro F1Score), or ``None`` (no metrics).
         logging_config: Optional :class:`LoggingConfig` for enhanced logging.
         transform_config: Optional :class:`TransformConfig` for unified transform
             configuration. When provided, enables the ``preprocess()`` method
             for inference-time preprocessing using model-specific normalization.
         lr: Learning rate.
         weight_decay: Weight decay for optimizer.
-        optimizer: Optimizer name (``"adamw"``, ``"adam"``, ``"sgd"``, etc.) or dict
-            with ``"class"`` (fully qualified class path) and ``"params"`` keys.
-            Supports both torch.optim and timm optimizers.
+        optimizer: Optimizer name (any ``torch.optim`` or ``timm.optim`` optimizer,
+            e.g. ``"adamw"``, ``"sgd"``, ``"radam"``, ``"lion"``), dict with
+            ``"class"`` and ``"params"`` keys, a ``torch.optim.Optimizer`` subclass,
+            or a factory callable ``fn(params) -> Optimizer``.
         optimizer_kwargs: Additional kwargs for the optimizer (merged with lr and weight_decay).
-        scheduler: Scheduler name (``"cosine"``, ``"step"``, ``"onecycle"``, ``"cosine_with_restarts"``, etc.),
-            dict with ``"class"`` and ``"params"`` keys, or ``None`` for no scheduler.
-            Supports both torch.optim.lr_scheduler and timm schedulers.
+        scheduler: Scheduler name (``"cosine"``, ``"step"``, ``"multistep"``,
+            ``"exponential"``, ``"linear"``, ``"polynomial"``, ``"onecycle"``,
+            ``"plateau"``, ``"cosine_with_restarts"``, or any ``torch.optim.lr_scheduler``
+            / ``timm.scheduler`` class name), dict with ``"class"`` and ``"params"``
+            keys, a scheduler class, a factory callable ``fn(optimizer) -> Scheduler``,
+            or ``None`` for no scheduler.
         scheduler_kwargs: Extra kwargs forwarded to the LR scheduler.
         head_dropout: Dropout before the classification linear layer.
         label_smoothing: Label smoothing factor for cross-entropy.
@@ -66,8 +116,10 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
             later via ``model.unfreeze_backbone()`` or
             ``model.freeze_backbone = True/False``.
         mixup_alpha: If > 0, apply Mixup augmentation with this alpha.
-        compile_model: If ``True`` (default), apply ``torch.compile()`` to the backbone and head
-            for faster inference and training. Requires PyTorch 2.0+.
+        compile_model: Whether to apply ``torch.compile()`` to the backbone and head.
+            Accepts ``True`` (default), ``False``, or ``"auto"`` (compile when
+            supported, silently skip on MPS/Windows or on compile errors).
+            Requires PyTorch 2.0+.
         compile_kwargs: Optional dict of kwargs to pass to ``torch.compile()``.
             Common options: ``mode`` (``"default"``, ``"reduce-overhead"``, ``"max-autotune"``),
             ``fullgraph`` (``True``/``False``), ``dynamic`` (``True``/``False``).
@@ -75,6 +127,13 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
             Default is ``42`` for reproducible results.
         deterministic: If ``True`` (default), enables deterministic algorithms in PyTorch for full
             reproducibility (may impact performance). Set to ``False`` for faster training.
+        backbone_lr_mult: Learning rate multiplier applied to backbone parameters
+            relative to ``lr`` (default ``1.0``). Must be ``> 0``.
+        layer_decay: Optional layer-wise learning rate decay factor in ``(0.0, 1.0]``
+            for progressive decay from top layers to shallow layers (default ``None``).
+        warmup_epochs: Number of linear LR warmup epochs (default ``0``, disabled).
+        warmup_start_factor: Initial LR multiplier at the start of warmup in
+            ``(0.0, 1.0]`` (default ``0.01``).
 
     Example:
         >>> # For training with metrics
@@ -118,24 +177,43 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
         multi_label: bool = False,
         threshold: float = 0.5,
         loss_fn: str | nn.Module | None = None,
-        metrics: MetricManager | list[MetricConfig] | None = None,
+        metrics: MetricManager | list[MetricConfig] | str | None = None,
         logging_config: LoggingConfig | None = None,
         transform_config: TransformConfig | None = None,
         lr: float = 1e-3,
         weight_decay: float = 1e-4,
-        optimizer: str | dict[str, Any] = "adamw",
+        optimizer: (
+            str
+            | dict[str, Any]
+            | type[torch.optim.Optimizer]
+            | Callable[..., torch.optim.Optimizer]
+        ) = "adamw",
         optimizer_kwargs: dict[str, Any] | None = None,
-        scheduler: str | dict[str, Any] | None = "cosine",
+        scheduler: (
+            str | dict[str, Any] | type[Any] | Callable[..., Any] | None
+        ) = "cosine",
         scheduler_kwargs: dict[str, Any] | None = None,
         head_dropout: float = 0.0,
         label_smoothing: float = 0.0,
         freeze_backbone: bool = False,
         mixup_alpha: float = 0.0,
-        compile_model: bool = True,
+        compile_model: bool | str = True,
         compile_kwargs: dict[str, Any] | None = None,
         seed: int | None = None,
         deterministic: bool = True,
+        backbone_lr_mult: float = 1.0,
+        layer_decay: float | None = None,
+        warmup_epochs: int = 0,
+        warmup_start_factor: float = 0.01,
     ):
+        _validate_compile_model(compile_model)
+        _validate_finetuning_args(
+            backbone_lr_mult=backbone_lr_mult,
+            layer_decay=layer_decay,
+            warmup_epochs=warmup_epochs,
+            warmup_start_factor=warmup_start_factor,
+        )
+
         # Validate multi-label + label_smoothing combination
         if multi_label and label_smoothing > 0:
             raise ValueError(
@@ -161,6 +239,14 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
         if isinstance(backbone, BackboneConfig):
             import dataclasses
 
+            if backbone.extra_kwargs.get("features_only"):
+                raise ValueError(
+                    "BackboneConfig with extra_kwargs={'features_only': True} "
+                    "is incompatible with ImageClassifier (which expects pooled "
+                    "feature vectors, not multi-scale feature maps). Remove "
+                    "'features_only' for classification."
+                )
+
             # The classification head is provided separately, so the backbone
             # must stay headless regardless of the config's num_classes.
             backbone_cfg: BackboneConfig | str = dataclasses.replace(
@@ -170,6 +256,15 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
         else:
             backbone = str(backbone)
             backbone_cfg = backbone
+
+        optimizer_input = optimizer
+        optimizer_kwargs_input = optimizer_kwargs
+        scheduler_input = scheduler
+        scheduler_kwargs_input = scheduler_kwargs
+        optimizer = _sanitize_component_hparam(optimizer, default="adamw")
+        optimizer_kwargs = _sanitize_hparam_kwargs(optimizer_kwargs)
+        scheduler = _sanitize_component_hparam(scheduler, default=None)
+        scheduler_kwargs = _sanitize_hparam_kwargs(scheduler_kwargs)
 
         super().__init__()
         self.save_hyperparameters(
@@ -221,8 +316,60 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
             else:
                 self.criterion = nn.CrossEntropyLoss(label_smoothing=label_smoothing)
 
+        # Validate compatibility between multi_label, criterion, and label_smoothing
+        if not multi_label and isinstance(self.criterion, nn.BCEWithLogitsLoss):
+            raise ValueError(
+                "BCEWithLogitsLoss ('bce' / 'bce_with_logits') requires "
+                "multi_label=True in ImageClassifier because single-label "
+                "classification uses 1D integer class indices while "
+                "BCEWithLogitsLoss expects float multi-hot targets matching "
+                "logits shape."
+            )
+        if multi_label and isinstance(self.criterion, nn.CrossEntropyLoss):
+            import warnings
+
+            warnings.warn(
+                "CrossEntropyLoss is being used with multi_label=True. "
+                "Multi-label classification uses sigmoid thresholding for "
+                "predictions and typically requires BCEWithLogitsLoss "
+                "(loss_fn='bce_with_logits' or loss_fn=None).",
+                UserWarning,
+                stacklevel=2,
+            )
+        if label_smoothing > 0 and not isinstance(self.criterion, nn.CrossEntropyLoss):
+            import warnings
+
+            warnings.warn(
+                f"label_smoothing={label_smoothing} is only applied to "
+                f"CrossEntropyLoss and has no effect with "
+                f"{type(self.criterion).__name__}.",
+                UserWarning,
+                stacklevel=2,
+            )
+
         # Initialize metrics from config
+        metrics = _resolve_metrics_arg(
+            metrics, "classification", multi_label=multi_label
+        )
         if metrics is not None:
+            configs_to_check = (
+                metrics if isinstance(metrics, list) else getattr(metrics, "_configs", [])
+            )
+            for mcfg in configs_to_check:
+                if getattr(mcfg, "backend", None) == "torchmetrics":
+                    metric_task = mcfg.params.get("task")
+                    if multi_label and metric_task in ("multiclass", "binary"):
+                        raise ValueError(
+                            f"MetricConfig '{mcfg.name}' has params={{'task': '{metric_task}'}}, "
+                            "which is incompatible with multi_label=True. "
+                            "Use params={'task': 'multilabel'} instead."
+                        )
+                    if not multi_label and metric_task == "multilabel":
+                        raise ValueError(
+                            f"MetricConfig '{mcfg.name}' has params={{'task': 'multilabel'}}, "
+                            "which is incompatible with multi_label=False. "
+                            "Use params={'task': 'multiclass'} (or 'binary') instead."
+                        )
             if isinstance(metrics, list):
                 metrics = MetricManager(configs=metrics, num_classes=num_classes)
             self._metric_manager = metrics
@@ -244,81 +391,118 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
         )
 
         # For confusion matrix logging (not meaningful for multi-label)
-        if self._logging_config.log_confusion_matrix and not multi_label:
-            self._val_confusion = torchmetrics.ConfusionMatrix(
-                task="multiclass", num_classes=num_classes
-            )
+        if self._logging_config.log_confusion_matrix:
+            if multi_label:
+                import warnings
+
+                warnings.warn(
+                    "logging_config.log_confusion_matrix=True is not supported "
+                    "for multi-label classification (multi_label=True) and "
+                    "will be ignored.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            else:
+                self._val_confusion = torchmetrics.ConfusionMatrix(
+                    task="multiclass", num_classes=num_classes
+                )
 
         # Store hyperparameters
         self._lr = lr
         self._weight_decay = weight_decay
-        self._optimizer = optimizer
-        self._optimizer_kwargs = optimizer_kwargs or {}
-        self._scheduler = scheduler
-        self._scheduler_kwargs = scheduler_kwargs or {}
+        self._optimizer = optimizer_input
+        self._optimizer_kwargs = optimizer_kwargs_input or {}
+        self._scheduler = scheduler_input
+        self._scheduler_kwargs = scheduler_kwargs_input or {}
         self._mixup_alpha = mixup_alpha
         self._num_classes = num_classes
+        self._backbone_lr_mult = backbone_lr_mult
+        self._layer_decay = layer_decay
+        self._warmup_epochs = warmup_epochs
+        self._warmup_start_factor = warmup_start_factor
 
         # Freeze backbone (requires_grad=False + kept in eval mode) to preserve
         # pretrained weights and avoid catastrophic forgetting.
         self.set_backbone_frozen(freeze_backbone)
 
         # Apply torch.compile for optimization (PyTorch 2.0+)
-        # Skip on MPS — the inductor backend generates invalid Metal shaders.
-        # Skip on Windows — the inductor backend requires cl.exe (MSVC) which
-        # is typically unavailable; compilation is deferred so the try/except
-        # at init time cannot catch the error.
-        import sys as _sys
-
-        _mps_available = (
-            hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+        compiled = _apply_torch_compile(
+            {"backbone": self.backbone, "head": self.head},
+            compile_model=compile_model,
+            compile_kwargs=compile_kwargs,
         )
-        _skip_compile = _mps_available or _sys.platform == "win32"
-        if compile_model and not _skip_compile:
-            try:
-                compile_opts = compile_kwargs or {}
-                self.backbone = torch.compile(self.backbone, **compile_opts)
-                self.head = torch.compile(self.head, **compile_opts)
-            except Exception as e:
-                import warnings
-
-                warnings.warn(
-                    f"torch.compile failed: {e}. Continuing without compilation. "
-                    f"Ensure you have PyTorch 2.0+ for compile support.",
-                    stacklevel=2,
-                )
-        elif compile_kwargs is not None:
-            import warnings
-
-            warnings.warn(
-                "compile_kwargs is ignored when compile_model=False.",
-                stacklevel=2,
-            )
+        self.backbone = compiled["backbone"]
+        self.head = compiled["head"]
 
         # Setup transforms from config (PreprocessingMixin)
         self._setup_transforms(transform_config, task="classification")
 
-    def on_fit_start(self) -> None:
-        """Capture batch_size from the datamodule when training begins."""
-        if (
-            self.trainer is not None
-            and self.trainer.datamodule is not None
-            and hasattr(self.trainer.datamodule, "batch_size")
-        ):
-            self.hparams["batch_size"] = self.trainer.datamodule.batch_size
-
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         features = self.backbone(x)
         return self.head(features)
+
+    @staticmethod
+    def _metric_requires_probs(
+        metric: nn.Module, config: MetricConfig | None = None
+    ) -> bool:
+        """Return True if *metric* expects continuous probabilities rather than hard labels."""
+        if any(cls.__name__ in _PROBABILITY_METRIC_NAMES for cls in type(metric).__mro__):
+            return True
+        if (
+            config is not None
+            and isinstance(config.metric_class, str)
+            and config.metric_class in _PROBABILITY_METRIC_NAMES
+        ):
+            return True
+        top_k = getattr(metric, "top_k", None)
+        if top_k is not None and top_k > 1:
+            return True
+        return False
+
+    def _update_and_log_metrics(
+        self,
+        stage: str,
+        prefix: str,
+        metrics_dict: nn.ModuleDict,
+        logits: torch.Tensor,
+        preds: torch.Tensor,
+        targets: torch.Tensor,
+    ) -> None:
+        """Update and log all metrics for *stage*, routing probs vs hard preds."""
+        if self._metric_manager is None:
+            return
+
+        y_metric = targets.long() if self._multi_label else targets
+        probs: torch.Tensor | None = None
+
+        for name, metric in metrics_dict.items():
+            config = self._metric_manager.get_metric_config(stage, name)
+            if self._metric_requires_probs(metric, config):
+                if probs is None:
+                    probs = (
+                        logits.sigmoid()
+                        if self._multi_label
+                        else logits.softmax(dim=-1)
+                    )
+                metric.update(probs, y_metric)
+            else:
+                metric.update(preds, y_metric)
+            if config:
+                self.log(
+                    f"{prefix}/{name}",
+                    metric,
+                    on_step=config.log_on_step,
+                    on_epoch=config.log_on_epoch,
+                    prog_bar=config.prog_bar,
+                )
 
     def training_step(
         self, batch: tuple[torch.Tensor, torch.Tensor], batch_idx: int
     ) -> torch.Tensor:
         x, y = batch
 
-        # BCEWithLogitsLoss requires float targets
-        if self._multi_label:
-            y = y.float()
+        # BCEWithLogitsLoss requires float targets; metrics receive integer targets
+        y_loss = y.float() if self._multi_label else y
 
         if self._mixup_alpha > 0 and self.training:
             lam = (
@@ -328,14 +512,14 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
             )
             idx = torch.randperm(x.size(0), device=x.device)
             x = lam * x + (1 - lam) * x[idx]
-            y_a, y_b = y, y[idx]
+            y_a, y_b = y_loss, y_loss[idx]
             logits = self(x)
             loss = lam * self.criterion(logits, y_a) + (1 - lam) * self.criterion(
                 logits, y_b
             )
         else:
             logits = self(x)
-            loss = self.criterion(logits, y)
+            loss = self.criterion(logits, y_loss)
 
         if self._multi_label:
             preds = (logits.sigmoid() > self._threshold).int()
@@ -346,18 +530,9 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
         self.log("train/loss", loss, prog_bar=True)
 
         # Update and log all train metrics
-        if self._metric_manager is not None:
-            for name, metric in self.train_metrics.items():
-                config = self._metric_manager.get_metric_config("train", name)
-                metric.update(preds, y)
-                if config:
-                    self.log(
-                        f"train/{name}",
-                        metric,
-                        on_step=config.log_on_step,
-                        on_epoch=config.log_on_epoch,
-                        prog_bar=config.prog_bar,
-                    )
+        self._update_and_log_metrics(
+            "train", "train", self.train_metrics, logits, preds, y
+        )
 
         # Enhanced logging: learning rate
         if self._logging_config.log_learning_rate:
@@ -368,43 +543,15 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
 
         return loss
 
-    def on_before_optimizer_step(self, optimizer) -> None:
-        """Hook for gradient norm logging."""
-        if self._logging_config.log_gradient_norm:
-            grad_norm = self._compute_gradient_norm()
-            self.log("train/grad_norm", grad_norm, on_step=True, on_epoch=False)
-
-        if self._logging_config.log_weight_norm:
-            weight_norm = self._compute_weight_norm()
-            self.log("train/weight_norm", weight_norm, on_step=True, on_epoch=False)
-
-    def _compute_gradient_norm(self) -> torch.Tensor:
-        """Compute the total gradient norm across all parameters."""
-        total_norm = 0.0
-        for p in self.parameters():
-            if p.grad is not None:
-                param_norm = p.grad.data.norm(2)
-                total_norm += param_norm.item() ** 2
-        return torch.tensor(total_norm**0.5, device=self.device)
-
-    def _compute_weight_norm(self) -> torch.Tensor:
-        """Compute the total weight norm across all parameters."""
-        total_norm = 0.0
-        for p in self.parameters():
-            param_norm = p.data.norm(2)
-            total_norm += param_norm.item() ** 2
-        return torch.tensor(total_norm**0.5, device=self.device)
-
     def validation_step(
         self, batch: tuple[torch.Tensor, torch.Tensor], batch_idx: int
     ) -> None:
         x, y = batch
 
-        if self._multi_label:
-            y = y.float()
+        y_loss = y.float() if self._multi_label else y
 
         logits = self(x)
-        loss = self.criterion(logits, y)
+        loss = self.criterion(logits, y_loss)
 
         if self._multi_label:
             preds = (logits.sigmoid() > self._threshold).int()
@@ -421,18 +568,7 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
         self.log(f"{prefix}/loss", loss, prog_bar=True)
 
         # Update and log all val metrics
-        if self._metric_manager is not None:
-            for name, metric in self.val_metrics.items():
-                config = self._metric_manager.get_metric_config("val", name)
-                metric.update(preds, y)
-                if config:
-                    self.log(
-                        f"{prefix}/{name}",
-                        metric,
-                        on_step=config.log_on_step,
-                        on_epoch=config.log_on_epoch,
-                        prog_bar=config.prog_bar,
-                    )
+        self._update_and_log_metrics("val", prefix, self.val_metrics, logits, preds, y)
 
         # Update confusion matrix if enabled (not meaningful for multi-label)
         if self._logging_config.log_confusion_matrix and not self._multi_label:
@@ -443,34 +579,40 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
         if not self._logging_config.log_confusion_matrix or self._multi_label:
             return
 
-        if self.logger is None:
-            return
-
-        cm = self._val_confusion.compute()
-
-        # Log as image if matplotlib is available
         try:
-            import matplotlib
+            is_sanity = getattr(self.trainer, "sanity_checking", False)
+        except RuntimeError:
+            is_sanity = False
 
-            matplotlib.use("Agg")
-            import matplotlib.pyplot as plt
+        try:
+            if is_sanity or self.logger is None:
+                return
 
-            fig = self._create_confusion_matrix_figure(cm.cpu().numpy())
+            cm = self._val_confusion.compute()
 
-            # Try to log to tensorboard or other loggers
-            if hasattr(self.logger, "experiment") and hasattr(
-                self.logger.experiment, "add_figure"
-            ):
-                self.logger.experiment.add_figure(
-                    "val/confusion_matrix", fig, self.current_epoch
-                )
+            # Log as image if matplotlib is available
+            try:
+                import matplotlib
 
-            plt.close(fig)
-        except ImportError:
-            # matplotlib not available, skip confusion matrix visualization
-            pass
+                matplotlib.use("Agg")
+                import matplotlib.pyplot as plt
 
-        self._val_confusion.reset()
+                fig = self._create_confusion_matrix_figure(cm.cpu().numpy())
+
+                # Try to log to tensorboard or other loggers
+                if hasattr(self.logger, "experiment") and hasattr(
+                    self.logger.experiment, "add_figure"
+                ):
+                    self.logger.experiment.add_figure(
+                        "val/confusion_matrix", fig, self.current_epoch
+                    )
+
+                plt.close(fig)
+            except ImportError:
+                # matplotlib not available, skip confusion matrix visualization
+                pass
+        finally:
+            self._val_confusion.reset()
 
     def _create_confusion_matrix_figure(self, cm_np: Any) -> Any:
         """Create a professional confusion matrix visualization.
@@ -569,11 +711,10 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
     ) -> dict[str, torch.Tensor]:
         x, y = batch
 
-        if self._multi_label:
-            y = y.float()
+        y_loss = y.float() if self._multi_label else y
 
         logits = self(x)
-        loss = self.criterion(logits, y)
+        loss = self.criterion(logits, y_loss)
 
         if self._multi_label:
             preds = (logits.sigmoid() > self._threshold).int()
@@ -584,20 +725,34 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
         self.log("test/loss", loss)
 
         # Update and log all test metrics
-        if self._metric_manager is not None:
-            for name, metric in self.test_metrics.items():
-                config = self._metric_manager.get_metric_config("test", name)
-                metric.update(preds, y)
-                if config:
-                    self.log(
-                        f"test/{name}",
-                        metric,
-                        on_step=config.log_on_step,
-                        on_epoch=config.log_on_epoch,
-                        prog_bar=config.prog_bar,
-                    )
+        self._update_and_log_metrics("test", "test", self.test_metrics, logits, preds, y)
 
-        return {"preds": preds.detach(), "targets": y.detach()}
+        return {"preds": preds.detach(), "targets": y_loss.detach()}
+
+    def predict(
+        self,
+        images: Any,
+        return_probs: bool = False,
+    ) -> torch.Tensor:
+        """Run inference on input images.
+
+        Args:
+            images: Input tensor ``[B, 3, H, W]`` (or ``[3, H, W]``), PIL Image,
+                numpy array, image path (``str`` / ``Path``), or a sequence thereof.
+            return_probs: If ``True``, return probabilities (sigmoid for multi-label,
+                softmax for multi-class). Otherwise return raw logits.
+
+        Returns:
+            Tensor of shape ``[B, num_classes]``.
+        """
+        tensor = self._prepare_predict_tensor(images)
+        with _temporary_eval_mode(self), torch.inference_mode():
+            logits = self(tensor)
+            if return_probs:
+                if self._multi_label:
+                    return logits.sigmoid()
+                return logits.softmax(dim=-1)
+            return logits
 
     def predict_step(self, batch: Any, batch_idx: int) -> torch.Tensor:
         x = batch[0] if isinstance(batch, (tuple, list)) else batch
@@ -631,7 +786,7 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
         from autotimm.export import export_to_torchscript
 
         if example_input is None:
-            example_input = torch.randn(1, 3, 224, 224)
+            example_input = torch.randn(1, 3, 224, 224, device=self.device)
 
         if save_path is None:
             # Return scripted model without saving
@@ -677,7 +832,7 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
         from autotimm.export import export_to_onnx
 
         if example_input is None:
-            example_input = torch.randn(1, 3, 224, 224)
+            example_input = torch.randn(1, 3, 224, 224, device=self.device)
 
         if save_path is None:
             import tempfile
@@ -698,7 +853,23 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
 
         Supports torch.optim, timm optimizers, and custom optimizers/schedulers.
         """
-        params = filter(lambda p: p.requires_grad, self.parameters())
+        dict_params = (
+            self._optimizer.get("params", {})
+            if isinstance(self._optimizer, dict)
+            else {}
+        )
+        base_lr = dict_params.get("lr", self._optimizer_kwargs.get("lr", self._lr))
+        weight_decay = dict_params.get(
+            "weight_decay",
+            self._optimizer_kwargs.get("weight_decay", self._weight_decay),
+        )
+        params = build_param_groups(
+            self,
+            base_lr=base_lr,
+            weight_decay=weight_decay,
+            backbone_lr_mult=self._backbone_lr_mult,
+            layer_decay=self._layer_decay,
+        )
 
         # Create optimizer
         optimizer = self._create_optimizer(params)
@@ -717,203 +888,27 @@ class ImageClassifier(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModul
 
     def _create_optimizer(self, params) -> torch.optim.Optimizer:
         """Create optimizer from config."""
-        # Prepare base kwargs
-        opt_kwargs = {"lr": self._lr, "weight_decay": self._weight_decay}
-        opt_kwargs.update(self._optimizer_kwargs)
-
-        # Dict config: {"class": "path.to.Optimizer", "params": {...}}
-        if isinstance(self._optimizer, dict):
-            opt_class_path = self._optimizer["class"]
-            opt_params = self._optimizer.get("params", {})
-            opt_kwargs.update(opt_params)
-
-            # Import and instantiate
-            optimizer_cls = self._import_class(opt_class_path)
-            return optimizer_cls(params, **opt_kwargs)
-
-        # String name: try torch.optim first, then timm
-        optimizer_name = self._optimizer.lower()
-
-        # Torch optimizers
-        torch_optimizers = {
-            "adamw": torch.optim.AdamW,
-            "adam": torch.optim.Adam,
-            "sgd": torch.optim.SGD,
-            "rmsprop": torch.optim.RMSprop,
-            "adagrad": torch.optim.Adagrad,
-        }
-
-        if optimizer_name in torch_optimizers:
-            return torch_optimizers[optimizer_name](params, **opt_kwargs)
-
-        # Try timm optimizers (looked up lazily so a missing class only
-        # affects the optimizer that needs it)
-        try:
-            import timm.optim as timm_optim
-
-            timm_optimizer_names = {
-                "adamp": "AdamP",
-                "sgdp": "SGDP",
-                "adabelief": "AdaBelief",
-                "radam": "RAdam",
-                "adahessian": "Adahessian",
-                "lamb": "Lamb",
-                "lars": "Lars",
-                "madgrad": "MADGRAD",
-                "novograd": "NvNovoGrad",
-            }
-
-            if optimizer_name in timm_optimizer_names:
-                optimizer_cls = getattr(
-                    timm_optim, timm_optimizer_names[optimizer_name], None
-                )
-                if optimizer_cls is not None:
-                    return optimizer_cls(params, **opt_kwargs)
-        except ImportError:
-            pass
-
-        raise ValueError(
-            f"Unknown optimizer: {self._optimizer}. "
-            f"Use a torch.optim optimizer name, timm optimizer name, "
-            f"or provide a dict with 'class' and 'params' keys."
+        return create_optimizer(
+            self._optimizer,
+            params,
+            lr=self._lr,
+            weight_decay=self._weight_decay,
+            optimizer_kwargs=self._optimizer_kwargs,
         )
 
     def _create_scheduler(self, optimizer: torch.optim.Optimizer) -> dict:
         """Create scheduler config from optimizer."""
-        sched_kwargs = self._scheduler_kwargs.copy()
-        interval = sched_kwargs.pop("interval", "step")
-        frequency = sched_kwargs.pop("frequency", 1)
-
-        # Dict config: {"class": "path.to.Scheduler", "params": {...}}
-        if isinstance(self._scheduler, dict):
-            sched_class_path = self._scheduler["class"]
-            sched_params = self._scheduler.get("params", {})
-            sched_kwargs.update(sched_params)
-
-            scheduler_cls = self._import_class(sched_class_path)
-            scheduler = scheduler_cls(optimizer, **sched_kwargs)
-
-            return {
-                "scheduler": scheduler,
-                "interval": interval,
-                "frequency": frequency,
-            }
-
-        # String name: try torch schedulers first, then timm
-        scheduler_name = self._scheduler.lower()
-
-        # Torch schedulers
-        if scheduler_name == "cosine":
-            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-                optimizer,
-                T_max=sched_kwargs.pop(
-                    "T_max", self.trainer.estimated_stepping_batches
-                ),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "step":
-            scheduler = torch.optim.lr_scheduler.StepLR(
-                optimizer,
-                step_size=sched_kwargs.pop("step_size", 30),
-                gamma=sched_kwargs.pop("gamma", 0.1),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "multistep":
-            scheduler = torch.optim.lr_scheduler.MultiStepLR(
-                optimizer,
-                milestones=sched_kwargs.pop("milestones", [30, 60, 90]),
-                gamma=sched_kwargs.pop("gamma", 0.1),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "exponential":
-            scheduler = torch.optim.lr_scheduler.ExponentialLR(
-                optimizer,
-                gamma=sched_kwargs.pop("gamma", 0.95),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "onecycle":
-            scheduler = torch.optim.lr_scheduler.OneCycleLR(
-                optimizer,
-                max_lr=sched_kwargs.pop("max_lr", self._lr * 10),
-                total_steps=sched_kwargs.pop(
-                    "total_steps", self.trainer.estimated_stepping_batches
-                ),
-                **sched_kwargs,
-            )
-        else:
-            # Try timm schedulers
-            try:
-                import timm.scheduler as timm_scheduler
-
-                if scheduler_name == "cosine_with_restarts":
-                    scheduler = timm_scheduler.CosineLRScheduler(
-                        optimizer,
-                        t_initial=sched_kwargs.pop(
-                            "t_initial", self.trainer.max_epochs
-                        ),
-                        cycle_limit=sched_kwargs.pop("cycle_limit", 1),
-                        **sched_kwargs,
-                    )
-                    interval = "epoch"
-                elif scheduler_name == "plateau":
-                    monitor = sched_kwargs.pop("monitor", "val/loss")
-                    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-                        optimizer,
-                        mode=sched_kwargs.pop("mode", "min"),
-                        factor=sched_kwargs.pop("factor", 0.1),
-                        patience=sched_kwargs.pop("patience", 10),
-                        **sched_kwargs,
-                    )
-                    interval = "epoch"
-                    return {
-                        "scheduler": scheduler,
-                        "monitor": monitor,
-                        "interval": interval,
-                        "frequency": frequency,
-                    }
-                else:
-                    raise ValueError(f"Unknown scheduler: {self._scheduler}")
-            except (ImportError, ValueError):
-                raise ValueError(
-                    f"Unknown scheduler: {self._scheduler}. "
-                    f"Use a torch.optim.lr_scheduler name, timm scheduler name, "
-                    f"or provide a dict with 'class' and 'params' keys."
-                )
-
-        return {
-            "scheduler": scheduler,
-            "interval": interval,
-            "frequency": frequency,
-        }
-
-    def lr_scheduler_step(self, scheduler, metric) -> None:
-        """Step the LR scheduler, supporting timm schedulers.
-
-        timm schedulers require ``step(epoch)`` rather than Lightning's
-        plain ``step()`` call, so they crash without this override.
-        """
-        try:
-            from timm.scheduler.scheduler import Scheduler as TimmScheduler
-        except ImportError:
-            TimmScheduler = ()
-
-        if TimmScheduler and isinstance(scheduler, TimmScheduler):
-            scheduler.step(epoch=self.current_epoch + 1)
-        elif metric is None:
-            scheduler.step()
-        else:
-            scheduler.step(metric)
-
-    def _import_class(self, class_path: str):
-        """Import a class from a fully qualified path."""
-        import importlib
-
-        if "." not in class_path:
-            raise ValueError(
-                f"Class path must be fully qualified (e.g., 'torch.optim.Adam'), "
-                f"got: {class_path}"
-            )
-
-        module_path, class_name = class_path.rsplit(".", 1)
-        module = importlib.import_module(module_path)
-        return getattr(module, class_name)
+        return create_scheduler(
+            self._scheduler,
+            optimizer,
+            module=self,
+            lr=self._lr,
+            scheduler_kwargs=self._scheduler_kwargs,
+            warmup_epochs=self._warmup_epochs,
+            warmup_start_factor=self._warmup_start_factor,
+            default_cosine_interval="step",
+            default_step_size=30,
+            default_milestones=(30, 60, 90),
+            default_plateau_monitor="val/loss",
+            default_plateau_mode="min",
+        )

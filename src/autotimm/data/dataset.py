@@ -10,6 +10,12 @@ from typing import Any
 import torch
 from torch.utils.data import Dataset
 
+from autotimm.data._image_io import (
+    load_image,
+    resolve_image_backend,
+    validate_image_backend,
+)
+
 
 class ImageFolderCV2(Dataset):
     """ImageFolder-style dataset that loads images with OpenCV.
@@ -40,10 +46,21 @@ class ImageFolderCV2(Dataset):
         root: str | Path,
         transform: Callable | None = None,
         extensions: tuple[str, ...] | None = None,
+        image_backend: str = "auto",
     ):
         self.root = Path(root)
         self.transform = transform
         self.extensions = extensions or self.VALID_EXTENSIONS
+        self.image_backend = validate_image_backend(image_backend)
+        self._resolved_image_backend = resolve_image_backend(
+            self.image_backend, transform_backend="albumentations"
+        )
+
+        if not self.root.exists() or not self.root.is_dir():
+            raise FileNotFoundError(
+                f"Image directory not found: '{self.root}'. "
+                f"Provide an existing ImageFolder directory containing class sub-folders."
+            )
 
         self.classes: list[str] = sorted(
             d.name for d in self.root.iterdir() if d.is_dir()
@@ -70,13 +87,10 @@ class ImageFolderCV2(Dataset):
         return len(self.samples)
 
     def __getitem__(self, index: int) -> tuple[Any, int]:
-        import cv2
-
         path, target = self.samples[index]
-        image = cv2.imread(path, cv2.IMREAD_COLOR)
-        if image is None:
-            raise RuntimeError(f"Failed to load image: {path}")
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        image = load_image(
+            path, backend=self._resolved_image_backend, as_numpy=True
+        )
 
         if self.transform is not None:
             transformed = self.transform(image=image)
@@ -104,9 +118,11 @@ class CSVImageDataset(Dataset):
         transform: Transform to apply to images. Supports both
             torchvision transforms (PIL input) and albumentations
             transforms (numpy input with ``image`` key).
-        use_albumentations: If ``True``, load images with OpenCV and
-            pass as numpy arrays to an albumentations transform.
-            Default is ``False`` (PIL + torchvision).
+        use_albumentations: If ``True``, load images as RGB numpy arrays
+            for an albumentations transform. Default is ``False`` (PIL + torchvision).
+        image_backend: Image decoding backend (``"auto"``, ``"pil"``, or ``"opencv"``).
+            When ``"auto"``, uses ``"opencv"`` if ``use_albumentations=True``,
+            else ``"pil"``.
     """
 
     def __init__(
@@ -117,11 +133,21 @@ class CSVImageDataset(Dataset):
         label_column: str | None = None,
         transform: Callable | None = None,
         use_albumentations: bool = False,
+        class_to_idx: dict[str, int] | None = None,
+        image_backend: str = "auto",
     ):
         self.csv_path = Path(csv_path)
         self.image_dir = Path(image_dir)
         self.transform = transform
         self.use_albumentations = use_albumentations
+        self.image_backend = validate_image_backend(image_backend)
+        self._resolved_image_backend = resolve_image_backend(
+            self.image_backend,
+            transform_backend="albumentations" if use_albumentations else "torchvision",
+        )
+
+        if not self.csv_path.exists():
+            raise FileNotFoundError(f"CSV file not found: {self.csv_path}")
 
         # Parse CSV
         with open(self.csv_path, newline="") as f:
@@ -165,12 +191,27 @@ class CSVImageDataset(Dataset):
         if len(self._image_paths) == 0:
             raise ValueError(f"CSV file has no data rows: {self.csv_path}")
 
-        # Build class mapping from unique label values
-        unique_labels = sorted(set(self._labels_raw))
-        self.classes: list[str] = unique_labels
-        self.class_to_idx: dict[str, int] = {
-            cls: idx for idx, cls in enumerate(self.classes)
-        }
+        # Build or validate class mapping
+        if class_to_idx is not None:
+            self.class_to_idx: dict[str, int] = dict(class_to_idx)
+            self.classes: list[str] = [
+                cls
+                for cls, _ in sorted(
+                    self.class_to_idx.items(), key=lambda item: item[1]
+                )
+            ]
+            unknown_labels = sorted(
+                set(self._labels_raw) - set(self.class_to_idx.keys())
+            )
+            if unknown_labels:
+                raise ValueError(
+                    f"CSV {self.csv_path} contains labels not in class_to_idx: "
+                    f"{unknown_labels}. Known classes: {self.classes}"
+                )
+        else:
+            unique_labels = sorted(set(self._labels_raw))
+            self.classes = unique_labels
+            self.class_to_idx = {cls: idx for idx, cls in enumerate(self.classes)}
 
         # Convert string labels to indices
         self.samples: list[tuple[str, int]] = [
@@ -190,20 +231,16 @@ class CSVImageDataset(Dataset):
         img_path = self.image_dir / rel_path
 
         if self.use_albumentations:
-            import cv2
-
-            image = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
-            if image is None:
-                raise RuntimeError(f"Failed to load image: {img_path}")
-            image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
+            image = load_image(
+                img_path, backend=self._resolved_image_backend, as_numpy=True
+            )
             if self.transform is not None:
                 transformed = self.transform(image=image)
                 image = transformed["image"]
         else:
-            from PIL import Image
-
-            image = Image.open(img_path).convert("RGB")
+            image = load_image(
+                img_path, backend=self._resolved_image_backend, as_numpy=False
+            )
             if self.transform is not None:
                 image = self.transform(image)
 
@@ -229,9 +266,11 @@ class MultiLabelImageDataset(Dataset):
         transform: Transform to apply to images. Supports both
             torchvision transforms (PIL input) and albumentations
             transforms (numpy input with ``image`` key).
-        use_albumentations: If ``True``, load images with OpenCV and
-            pass as numpy arrays to an albumentations transform.
-            Default is ``False`` (PIL + torchvision).
+        use_albumentations: If ``True``, load images as RGB numpy arrays
+            for an albumentations transform. Default is ``False`` (PIL + torchvision).
+        image_backend: Image decoding backend (``"auto"``, ``"pil"``, or ``"opencv"``).
+            When ``"auto"``, uses ``"opencv"`` if ``use_albumentations=True``,
+            else ``"pil"``.
     """
 
     def __init__(
@@ -242,11 +281,20 @@ class MultiLabelImageDataset(Dataset):
         image_column: str | None = None,
         transform: Callable | None = None,
         use_albumentations: bool = False,
+        image_backend: str = "auto",
     ):
         self.csv_path = Path(csv_path)
         self.image_dir = Path(image_dir)
         self.transform = transform
         self.use_albumentations = use_albumentations
+        self.image_backend = validate_image_backend(image_backend)
+        self._resolved_image_backend = resolve_image_backend(
+            self.image_backend,
+            transform_backend="albumentations" if use_albumentations else "torchvision",
+        )
+
+        if not self.csv_path.exists():
+            raise FileNotFoundError(f"CSV file not found: {self.csv_path}")
 
         # Parse CSV
         with open(self.csv_path, newline="") as f:
@@ -309,20 +357,16 @@ class MultiLabelImageDataset(Dataset):
         label_tensor = torch.tensor(self._labels[index], dtype=torch.float32)
 
         if self.use_albumentations:
-            import cv2
-
-            image = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
-            if image is None:
-                raise RuntimeError(f"Failed to load image: {img_path}")
-            image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
+            image = load_image(
+                img_path, backend=self._resolved_image_backend, as_numpy=True
+            )
             if self.transform is not None:
                 transformed = self.transform(image=image)
                 image = transformed["image"]
         else:
-            from PIL import Image
-
-            image = Image.open(img_path).convert("RGB")
+            image = load_image(
+                img_path, backend=self._resolved_image_backend, as_numpy=False
+            )
             if self.transform is not None:
                 image = self.transform(image)
 

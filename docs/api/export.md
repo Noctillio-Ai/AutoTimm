@@ -544,6 +544,56 @@ else:
 
 ---
 
+### load_export_metadata
+
+```python
+def load_export_metadata(path: str | Path) -> dict[str, Any]
+```
+
+Load embedded self-describing AutoTimm metadata from an exported ONNX (`.onnx`) or TorchScript (`.pt`/`.ts`) file.
+
+Both `export_to_onnx()` and `export_to_torchscript()` automatically embed JSON-serialized model metadata when available:
+
+- `task_class` (e.g. `"ImageClassifier"`)
+- `backbone`, `backbone_name`, `model_name`
+- `num_classes`, `class_names`
+- `image_size`
+- `data_config` (`mean`, `std`, `interpolation`, `crop_pct`, `input_size`)
+- `autotimm_version`
+
+For ONNX models this is stored in `metadata_props` under the key `"autotimm_metadata"`; for TorchScript models it is stored as the extra file `"autotimm_metadata.json"`.
+
+**Parameters:**
+
+- **path** (`str | Path`) - Path to an exported `.onnx` or TorchScript (`.pt`/`.ts`) file.
+
+**Returns:**
+
+- `dict[str, Any]` - Dictionary of embedded metadata, or `{}` if no AutoTimm metadata is present.
+
+**Raises:**
+
+- `FileNotFoundError` - If `path` does not exist.
+- `ImportError` - If reading an `.onnx` file without `onnx` installed.
+
+**Example:**
+
+```python
+from autotimm import load_export_metadata  # or: from autotimm.export import load_export_metadata
+
+# Read metadata from ONNX or TorchScript exports
+meta = load_export_metadata("model.onnx")
+print(meta["task_class"])    # "ImageClassifier"
+print(meta["backbone"])      # "resnet50"
+print(meta["num_classes"])   # 10
+print(meta["image_size"])    # 224
+print(meta["data_config"])   # {"mean": [...], "std": [...], ...}
+
+ts_meta = load_export_metadata("model.pt")
+```
+
+---
+
 ## Model Methods
 
 AutoTimm task models include convenience methods for TorchScript and ONNX export.
@@ -848,17 +898,19 @@ When exporting detection models to ONNX, list outputs are flattened into named t
 
 ## CLI Tools
 
-### export_jit (CLI)
+### `autotimm export-jit` / `export_jit` (CLI)
 
-Export a trained checkpoint to TorchScript (JIT) format from the command line.
+Export a trained checkpoint to TorchScript (JIT) format from the command line:
 
 ```bash
-python -m autotimm.export.export_jit \
+autotimm export-jit \
     --checkpoint path/to/checkpoint.ckpt \
     --output model.pt \
     --task-class ImageClassifier \
     --input-size 224
 ```
+
+*(Also available via `python -m autotimm.export.export_jit ...`)*
 
 **Arguments:**
 
@@ -900,17 +952,19 @@ with torch.inference_mode():
     output = model(torch.randn(1, 3, 224, 224))
 ```
 
-### export_onnx (CLI)
+### `autotimm export-onnx` / `export_onnx` (CLI)
 
-Export a trained checkpoint to ONNX format from the command line.
+Export a trained checkpoint to ONNX format from the command line:
 
 ```bash
-python -m autotimm.export.export_onnx \
+autotimm export-onnx \
     --checkpoint path/to/checkpoint.ckpt \
     --output model.onnx \
     --task-class ImageClassifier \
     --input-size 224
 ```
+
+*(Also available via `python -m autotimm.export.export_onnx ...`)*
 
 **Arguments:**
 

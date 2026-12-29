@@ -14,9 +14,13 @@ Problems with metric configuration and values.
 
 ```python
 import autotimm as at  # recommended alias
-from autotimm import MetricConfig
+from autotimm import ImageClassifier, MetricConfig, validate_compatibility
 
-# 1. Verify metric configuration matches task
+# 1. Start with metrics="default" for sensible per-task defaults
+model = ImageClassifier(backbone="resnet50", num_classes=10, metrics="default")
+
+# Or configure explicitly (supports generic names, Multiclass*/Multilabel* classes,
+# probability metrics like AUROC/AveragePrecision, and torchmetrics.segmentation metrics)
 metrics = [
     MetricConfig(
         name="accuracy",
@@ -24,23 +28,25 @@ metrics = [
         metric_class="Accuracy",
         params={
             "task": "multiclass",  # Must match: binary, multiclass, multilabel
-            "num_classes": 10,
         },
         stages=["train", "val"],
-    )
+    ),
+    MetricConfig(
+        name="auroc",
+        backend="torchmetrics",
+        metric_class="AUROC",
+        params={"task": "multiclass"},  # AutoTimm automatically passes probabilities
+        stages=["val"],
+    ),
 ]
 
-# 2. Check prediction format
-def debug_predictions(model, batch):
-    outputs = model(batch["images"])
-    print(f"Output shape: {outputs.shape}")
-    print(f"Output range: [{outputs.min():.3f}, {outputs.max():.3f}]")
-    print(f"Label shape: {batch['labels'].shape}")
-    print(f"Label range: [{batch['labels'].min()}, {batch['labels'].max()}]")
+# 2. Check model/datamodule compatibility (also runs automatically in AutoTrainer.fit())
+validate_compatibility(model, datamodule)
 
 # 3. Verify label encoding
 # For classification: labels should be integers 0 to num_classes-1
-# For detection: check bbox format (xyxy, xywh, cxcywh)
+# For segmentation: mask pixels in [0, num_classes-1] or equal to ignore_index
+# For detection: boxes in xyxy format internally
 ```
 
 ## Detection mAP Issues

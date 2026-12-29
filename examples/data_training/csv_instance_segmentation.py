@@ -1,9 +1,11 @@
 """Train an instance segmentation model using CSV-based data loading.
 
 This example demonstrates:
-- Using InstanceSegmentationDataModule with train_csv
+- Using ``InstanceSegmentationDataModule`` with ``train_csv`` / ``val_csv``
 - CSV format with bounding boxes, labels, and per-instance binary mask PNGs
-- No pycocotools required for CSV mode
+- No ``pycocotools`` required for CSV mode
+- Rectangular ``image_size`` support, ``image_backend``, ``metrics="default"``,
+  ``compile_model="auto"``, ``model.summary()``, and direct ``model.predict()``
 
 Usage:
     python examples/data_training/csv_instance_segmentation.py
@@ -54,7 +56,7 @@ def create_demo_dataset(root: str, num_images: int = 30) -> tuple[str, str, str]
             )
             for i in range(n):
                 img_name = f"{split}_{i:04d}.jpg"
-                Image.new("RGB", (128, 128), color=(i * 17 % 256, 80, 120)).save(
+                Image.new("RGB", (160, 128), color=(i * 17 % 256, 80, 120)).save(
                     os.path.join(img_dir, img_name)
                 )
 
@@ -63,8 +65,7 @@ def create_demo_dataset(root: str, num_images: int = 30) -> tuple[str, str, str]
                     label = classes[(i + j) % len(classes)]
                     mask_name = f"{split}_{i:04d}_{j}.png"
 
-                    # Create binary mask with a blob
-                    mask = np.zeros((128, 128), dtype=np.uint8)
+                    mask = np.zeros((128, 160), dtype=np.uint8)
                     x1 = 10 + j * 40
                     y1 = 15 + j * 30
                     x2 = x1 + 50
@@ -102,7 +103,6 @@ def main():
     #   image_path,x_min,y_min,x_max,y_max,label,mask_path
     #   images/img001.jpg,10,20,100,200,car,masks/img001_0.png
     #   images/img001.jpg,50,60,150,250,person,masks/img001_1.png
-    #   ...
     tmpdir = tempfile.mkdtemp()
     train_csv, val_csv, data_dir = create_demo_dataset(tmpdir)
 
@@ -110,9 +110,10 @@ def main():
         train_csv=train_csv,
         val_csv=val_csv,
         image_dir=data_dir,
-        image_size=128,
+        image_size=(128, 160),  # Supports int or rectangular (height, width) tuple
         batch_size=4,
         num_workers=0,
+        image_backend="auto",  # Options: "auto", "pil", "opencv"
     )
     data.setup("fit")
 
@@ -120,13 +121,17 @@ def main():
     print(f"Val images: {len(data.val_dataset)}")
 
     # ------------------------------------------------------------------
-    # 2. Create model
+    # 2. Create model with default mask mAP metric
     # ------------------------------------------------------------------
     model = InstanceSegmentor(
-        backbone="resnet18",
+        backbone="resnet18",  # Also supports 4-stage backbones like "convnext_tiny"
         num_classes=2,
+        metrics="default",  # Automatically logs val/mask_mAP_map
         lr=1e-4,
+        compile_model="auto",
     )
+
+    print(model.summary(input_size=(128, 160))["formatted"])
 
     # ------------------------------------------------------------------
     # 3. Train
@@ -138,11 +143,12 @@ def main():
 
     trainer.fit(model, datamodule=data)
 
-    print("\nTraining complete!")
-    print(
-        "In production, replace the synthetic dataset with your own CSV "
-        "and image/mask directories."
-    )
+    # ------------------------------------------------------------------
+    # 4. Direct raw-image inference from a file path
+    # ------------------------------------------------------------------
+    sample_image = os.path.join(data_dir, "images", "val_0000.jpg")
+    preds = model.predict(sample_image)
+    print(f"\nPredicted {len(preds[0]['boxes'])} instances on {sample_image}")
 
 
 if __name__ == "__main__":

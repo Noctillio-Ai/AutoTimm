@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import datetime as _dt
 import getpass
 from typing import Any
@@ -12,7 +13,6 @@ from torch import nn
 
 from autotimm.core.backbone import (
     FeatureBackboneConfig,
-    create_feature_backbone,
     get_feature_channels,
 )
 from autotimm.core.metrics import LoggingConfig, MetricConfig, MetricManager
@@ -24,11 +24,32 @@ from autotimm.tasks._fcos_targets import (
     compute_fcos_detection_loss,
     decode_fcos_detections,
 )
+from autotimm.tasks._utils import (
+    CompiledCheckpointMixin,
+    _apply_torch_compile,
+    _resolve_metrics_arg,
+    _sanitize_component_hparam,
+    _sanitize_hparam_kwargs,
+    _temporary_eval_mode,
+    _validate_compile_model,
+    _validate_finetuning_args,
+    build_param_groups,
+    create_custom_metric,
+    create_detection_backbone,
+    create_optimizer,
+    create_scheduler,
+    default_metrics_for_task,
+)
 from autotimm.tasks.backbone_freeze_mixin import BackboneFreezeMixin
 from autotimm.tasks.preprocessing_mixin import PreprocessingMixin
 
 
-class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule):
+class ObjectDetector(
+    PreprocessingMixin,
+    BackboneFreezeMixin,
+    CompiledCheckpointMixin,
+    pl.LightningModule,
+):
     """End-to-end object detector supporting FCOS and YOLOX architectures.
 
     Architecture: timm backbone → FPN → Detection Head (FCOS/YOLOX) → NMS
@@ -46,19 +67,21 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
             - A string from the loss registry (e.g., 'giou')
             - An instance of nn.Module (custom loss)
             - None (uses GIoULoss)
-        metrics: A :class:`MetricManager` instance or list of :class:`MetricConfig`
-            objects. Optional - if not provided, uses MeanAveragePrecision.
+        metrics: A :class:`MetricManager` instance, list of :class:`MetricConfig`
+            objects, ``"default"``, or ``None`` (defaults to ``MeanAveragePrecision``).
         logging_config: Optional :class:`LoggingConfig` for enhanced logging.
         transform_config: Optional :class:`TransformConfig` for unified transform
             configuration. When provided, enables the ``preprocess()`` method
             for inference-time preprocessing using model-specific normalization.
         lr: Learning rate.
         weight_decay: Weight decay for optimizer.
-        optimizer: Optimizer name (``"adamw"``, ``"adam"``, ``"sgd"``, etc.) or dict
-            with ``"class"`` and ``"params"`` keys.
+        optimizer: Optimizer name (any ``torch.optim`` or ``timm.optim`` optimizer),
+            dict with ``"class"`` and ``"params"`` keys, an ``Optimizer`` subclass,
+            or a factory callable ``fn(params) -> Optimizer``.
         optimizer_kwargs: Additional kwargs for the optimizer.
-        scheduler: Scheduler name (``"cosine"``, ``"step"``, ``"onecycle"``, etc.),
-            dict config, or ``None`` for no scheduler.
+        scheduler: Scheduler name (built-in or any ``torch.optim.lr_scheduler`` /
+            ``timm.scheduler`` class name), dict config, a scheduler class,
+            a factory callable ``fn(optimizer) -> Scheduler``, or ``None`` for no scheduler.
         scheduler_kwargs: Extra kwargs forwarded to the LR scheduler.
         fpn_channels: Number of channels in FPN layers.
         head_num_convs: Number of conv layers in detection head branches.
@@ -78,8 +101,10 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
             ``model.freeze_backbone = True/False``.
         strides: FPN output strides. Default (8, 16, 32, 64, 128) for P3-P7.
         regress_ranges: Regression ranges for each FPN level (FCOS only).
-        compile_model: If ``True`` (default), apply ``torch.compile()`` to the backbone, FPN, and head
-            for faster inference and training. Requires PyTorch 2.0+.
+        compile_model: Whether to apply ``torch.compile()`` to the backbone, FPN, and head.
+            Accepts ``True`` (default), ``False``, or ``"auto"`` (compile when
+            supported, silently skip on MPS/Windows or on compile errors).
+            Requires PyTorch 2.0+.
         compile_kwargs: Optional dict of kwargs to pass to ``torch.compile()``.
             Common options: ``mode`` (``"default"``, ``"reduce-overhead"``, ``"max-autotune"``),
         seed: Random seed for reproducibility. If ``None``, no seeding is performed.
@@ -87,6 +112,13 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
         deterministic: If ``True`` (default), enables deterministic algorithms in PyTorch for full
             reproducibility (may impact performance). Set to ``False`` for faster training.
             ``fullgraph`` (``True``/``False``), ``dynamic`` (``True``/``False``).
+        backbone_lr_mult: Learning rate multiplier applied to backbone parameters
+            relative to ``lr`` (default ``1.0``). Must be ``> 0``.
+        layer_decay: Optional layer-wise learning rate decay factor in ``(0.0, 1.0]``
+            for progressive decay from top layers to shallow layers (default ``None``).
+        warmup_epochs: Number of linear LR warmup epochs (default ``0``, disabled).
+        warmup_start_factor: Initial LR multiplier at the start of warmup in
+            ``(0.0, 1.0]`` (default ``0.01``).
 
     Example:
         >>> model = ObjectDetector(
@@ -115,14 +147,21 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
         detection_arch: str = "fcos",
         cls_loss_fn: str | nn.Module | None = None,
         reg_loss_fn: str | nn.Module | None = None,
-        metrics: MetricManager | list[MetricConfig] | None = None,
+        metrics: MetricManager | list[MetricConfig] | str | None = None,
         logging_config: LoggingConfig | None = None,
         transform_config: TransformConfig | None = None,
         lr: float = 1e-4,
         weight_decay: float = 1e-4,
-        optimizer: str | dict[str, Any] = "adamw",
+        optimizer: (
+            str
+            | dict[str, Any]
+            | type[torch.optim.Optimizer]
+            | Callable[..., torch.optim.Optimizer]
+        ) = "adamw",
         optimizer_kwargs: dict[str, Any] | None = None,
-        scheduler: str | dict[str, Any] | None = "cosine",
+        scheduler: (
+            str | dict[str, Any] | type[Any] | Callable[..., Any] | None
+        ) = "cosine",
         scheduler_kwargs: dict[str, Any] | None = None,
         fpn_channels: int = 256,
         head_num_convs: int = 4,
@@ -137,11 +176,23 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
         freeze_backbone: bool = False,
         strides: tuple[int, ...] = (8, 16, 32, 64, 128),
         regress_ranges: tuple[tuple[int, int], ...] | None = None,
-        compile_model: bool = True,
+        compile_model: bool | str = True,
         compile_kwargs: dict[str, Any] | None = None,
         seed: int | None = None,
         deterministic: bool = True,
+        backbone_lr_mult: float = 1.0,
+        layer_decay: float | None = None,
+        warmup_epochs: int = 0,
+        warmup_start_factor: float = 0.01,
     ):
+        _validate_compile_model(compile_model)
+        _validate_finetuning_args(
+            backbone_lr_mult=backbone_lr_mult,
+            layer_decay=layer_decay,
+            warmup_epochs=warmup_epochs,
+            warmup_start_factor=warmup_start_factor,
+        )
+
         # Seed for reproducibility
         if seed is not None:
             seed_everything(seed, deterministic=deterministic)
@@ -156,19 +207,21 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
 
         # Keep the full config for backbone creation, but normalize the
         # `backbone` local to a plain string so save_hyperparameters() stores
-        # a serializable value for checkpoint round-trips. The FCOS/YOLOX
-        # architecture needs exactly 3 feature levels (C3, C4, C5), so
-        # out_indices is always (2, 3, 4).
+        # a serializable value for checkpoint round-trips.
+        backbone_input = backbone
         if isinstance(backbone, FeatureBackboneConfig):
-            import dataclasses
-
-            backbone_cfg = dataclasses.replace(backbone, out_indices=(2, 3, 4))
             backbone = backbone.model_name
         else:
             backbone = str(backbone)
-            backbone_cfg = FeatureBackboneConfig(
-                model_name=backbone, out_indices=(2, 3, 4)
-            )
+
+        optimizer_input = optimizer
+        optimizer_kwargs_input = optimizer_kwargs
+        scheduler_input = scheduler
+        scheduler_kwargs_input = scheduler_kwargs
+        optimizer = _sanitize_component_hparam(optimizer, default="adamw")
+        optimizer_kwargs = _sanitize_hparam_kwargs(optimizer_kwargs)
+        scheduler = _sanitize_component_hparam(scheduler, default=None)
+        scheduler_kwargs = _sanitize_hparam_kwargs(scheduler_kwargs)
 
         super().__init__()
         self.save_hyperparameters(
@@ -200,10 +253,14 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
         self.num_classes = num_classes
         self._lr = lr
         self._weight_decay = weight_decay
-        self._optimizer = optimizer
-        self._optimizer_kwargs = optimizer_kwargs or {}
-        self._scheduler = scheduler
-        self._scheduler_kwargs = scheduler_kwargs or {}
+        self._optimizer = optimizer_input
+        self._optimizer_kwargs = optimizer_kwargs_input or {}
+        self._scheduler = scheduler_input
+        self._scheduler_kwargs = scheduler_kwargs_input or {}
+        self._backbone_lr_mult = backbone_lr_mult
+        self._layer_decay = layer_decay
+        self._warmup_epochs = warmup_epochs
+        self._warmup_start_factor = warmup_start_factor
 
         self.score_thresh = score_thresh
         self.nms_thresh = nms_thresh
@@ -221,12 +278,32 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
                 (512, float("inf")),
             )
         else:
+            if detection_arch == "yolox":
+                import warnings
+
+                warnings.warn(
+                    "regress_ranges is only used by detection_arch='fcos' and "
+                    "is ignored when detection_arch='yolox'.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             self.regress_ranges = regress_ranges
 
+        if detection_arch == "yolox" and centerness_loss_weight != 1.0:
+            import warnings
+
+            warnings.warn(
+                f"centerness_loss_weight={centerness_loss_weight} has no effect "
+                "when detection_arch='yolox' because YOLOX has no centerness branch.",
+                UserWarning,
+                stacklevel=2,
+            )
+
         # Build model
-        # For object detection, we use 3 backbone features (C3, C4, C5)
+        # For object detection, we use 3 backbone features (e.g., C3-C5 for
+        # 5-stage models, or stages 1-3 for 4-stage models like ConvNeXt/Swin)
         # which combined with 2 extra FPN levels gives us P3-P7 (5 levels total)
-        self.backbone = create_feature_backbone(backbone_cfg)
+        self.backbone, _ = create_detection_backbone(backbone_input)
         in_channels = get_feature_channels(self.backbone)
 
         self.fpn = FPN(
@@ -300,18 +377,10 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
             self.giou_loss = GIoULoss(reduction="sum")
 
         # Initialize metrics
+        metrics = _resolve_metrics_arg(metrics, "detection")
         if metrics is None:
             # Default: use mAP for validation and test
-            metrics = [
-                MetricConfig(
-                    name="mAP",
-                    backend="torchmetrics",
-                    metric_class="MeanAveragePrecision",
-                    params={"box_format": "xyxy", "iou_type": "bbox"},
-                    stages=["val", "test"],
-                    prog_bar=True,
-                ),
-            ]
+            metrics = default_metrics_for_task("detection")
 
         if isinstance(metrics, list):
             # For detection metrics, num_classes isn't typically passed to constructor
@@ -336,37 +405,14 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
         self.set_backbone_frozen(freeze_backbone)
 
         # Apply torch.compile for optimization (PyTorch 2.0+)
-        # Skip on MPS — the inductor backend generates invalid Metal shaders.
-        # Skip on Windows — the inductor backend requires cl.exe (MSVC) which
-        # is typically unavailable; compilation is deferred so the try/except
-        # at init time cannot catch the error.
-        import sys as _sys
-
-        _mps_available = (
-            hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+        compiled = _apply_torch_compile(
+            {"backbone": self.backbone, "fpn": self.fpn, "head": self.head},
+            compile_model=compile_model,
+            compile_kwargs=compile_kwargs,
         )
-        _skip_compile = _mps_available or _sys.platform == "win32"
-        if compile_model and not _skip_compile:
-            try:
-                compile_opts = compile_kwargs or {}
-                self.backbone = torch.compile(self.backbone, **compile_opts)
-                self.fpn = torch.compile(self.fpn, **compile_opts)
-                self.head = torch.compile(self.head, **compile_opts)
-            except Exception as e:
-                import warnings
-
-                warnings.warn(
-                    f"torch.compile failed: {e}. Continuing without compilation. "
-                    f"Ensure you have PyTorch 2.0+ for compile support.",
-                    stacklevel=2,
-                )
-        elif compile_kwargs is not None:
-            import warnings
-
-            warnings.warn(
-                "compile_kwargs is ignored when compile_model=False.",
-                stacklevel=2,
-            )
+        self.backbone = compiled["backbone"]
+        self.fpn = compiled["fpn"]
+        self.head = compiled["head"]
 
         # Setup transforms from config (PreprocessingMixin)
         self._setup_transforms(transform_config, task="detection")
@@ -399,15 +445,17 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
                         self.val_metrics[config.name] = metric_cls(**config.params)
                     if "test" in config.stages:
                         self.test_metrics[config.name] = metric_cls(**config.params)
-
-    def on_fit_start(self) -> None:
-        """Capture batch_size from the datamodule when training begins."""
-        if (
-            self.trainer is not None
-            and self.trainer.datamodule is not None
-            and hasattr(self.trainer.datamodule, "batch_size")
-        ):
-            self.hparams["batch_size"] = self.trainer.datamodule.batch_size
+                elif config.backend == "custom":
+                    if "val" in config.stages:
+                        self.val_metrics[config.name] = create_custom_metric(
+                            config.metric_class, config.params
+                        )
+                    if "test" in config.stages:
+                        self.test_metrics[config.name] = create_custom_metric(
+                            config.metric_class, config.params
+                        )
+                else:
+                    raise ValueError(f"Unknown metric backend: {config.backend}")
 
     def forward(
         self, images: torch.Tensor
@@ -515,7 +563,10 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
             metric.update(preds, targets)
 
     def on_validation_epoch_end(self) -> None:
-        is_sanity = getattr(self.trainer, "sanity_checking", False)
+        try:
+            is_sanity = getattr(self.trainer, "sanity_checking", False)
+        except RuntimeError:
+            is_sanity = False
         prefix = "sanity_val" if is_sanity else "val"
 
         for name, metric in self.val_metrics.items():
@@ -568,29 +619,32 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
                 self.log(f"test/{name}", result)
             metric.reset()
 
-    def predict(self, images: torch.Tensor) -> list[dict[str, torch.Tensor]]:
+    def predict(self, images: Any) -> list[dict[str, torch.Tensor]]:
         """Run inference and return detections with NMS.
 
         Args:
-            images: Input images [B, C, H, W].
+            images: Input tensor ``[B, C, H, W]`` (or ``[C, H, W]``), PIL Image,
+                numpy array, image path (``str`` / ``Path``), or a sequence thereof.
 
         Returns:
             List of dicts per image with 'boxes', 'scores', 'labels'.
         """
-        cls_outputs, reg_outputs, centerness_outputs = self(images)
-        img_h, img_w = images.shape[-2:]
+        tensor = self._prepare_predict_tensor(images)
+        with _temporary_eval_mode(self), torch.inference_mode():
+            cls_outputs, reg_outputs, centerness_outputs = self(tensor)
+            img_h, img_w = tensor.shape[-2:]
 
-        return decode_fcos_detections(
-            cls_outputs,
-            reg_outputs,
-            centerness_outputs,
-            self.strides,
-            self.num_classes,
-            (img_h, img_w),
-            self.score_thresh,
-            self.nms_thresh,
-            self.max_detections_per_image,
-        )
+            return decode_fcos_detections(
+                cls_outputs,
+                reg_outputs,
+                centerness_outputs,
+                self.strides,
+                self.num_classes,
+                (img_h, img_w),
+                self.score_thresh,
+                self.nms_thresh,
+                self.max_detections_per_image,
+            )
 
     def predict_step(self, batch: Any, batch_idx: int) -> list[dict[str, torch.Tensor]]:
         images = batch["image"] if isinstance(batch, dict) else batch
@@ -626,7 +680,7 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
         from autotimm.export import export_to_onnx
 
         if example_input is None:
-            example_input = torch.randn(1, 3, 224, 224)
+            example_input = torch.randn(1, 3, 224, 224, device=self.device)
 
         if save_path is None:
             import tempfile
@@ -644,7 +698,23 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
 
     def configure_optimizers(self) -> dict:
         """Configure optimizer and learning rate scheduler."""
-        params = filter(lambda p: p.requires_grad, self.parameters())
+        dict_params = (
+            self._optimizer.get("params", {})
+            if isinstance(self._optimizer, dict)
+            else {}
+        )
+        base_lr = dict_params.get("lr", self._optimizer_kwargs.get("lr", self._lr))
+        weight_decay = dict_params.get(
+            "weight_decay",
+            self._optimizer_kwargs.get("weight_decay", self._weight_decay),
+        )
+        params = build_param_groups(
+            self,
+            base_lr=base_lr,
+            weight_decay=weight_decay,
+            backbone_lr_mult=self._backbone_lr_mult,
+            layer_decay=self._layer_decay,
+        )
         optimizer = self._create_optimizer(params)
 
         if self._scheduler is None or self._scheduler == "none":
@@ -658,131 +728,27 @@ class ObjectDetector(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule
 
     def _create_optimizer(self, params) -> torch.optim.Optimizer:
         """Create optimizer from config."""
-        opt_kwargs = {"lr": self._lr, "weight_decay": self._weight_decay}
-        opt_kwargs.update(self._optimizer_kwargs)
-
-        if isinstance(self._optimizer, dict):
-            opt_class_path = self._optimizer["class"]
-            opt_params = self._optimizer.get("params", {})
-            opt_kwargs.update(opt_params)
-            optimizer_cls = self._import_class(opt_class_path)
-            return optimizer_cls(params, **opt_kwargs)
-
-        optimizer_name = self._optimizer.lower()
-
-        torch_optimizers = {
-            "adamw": torch.optim.AdamW,
-            "adam": torch.optim.Adam,
-            "sgd": torch.optim.SGD,
-            "rmsprop": torch.optim.RMSprop,
-        }
-
-        if optimizer_name in torch_optimizers:
-            return torch_optimizers[optimizer_name](params, **opt_kwargs)
-
-        try:
-            import timm.optim as timm_optim
-
-            timm_optimizers = {
-                "adamp": timm_optim.AdamP,
-                "sgdp": timm_optim.SGDP,
-                "lamb": timm_optim.Lamb,
-            }
-            if optimizer_name in timm_optimizers:
-                return timm_optimizers[optimizer_name](params, **opt_kwargs)
-        except ImportError:
-            pass
-
-        raise ValueError(f"Unknown optimizer: {self._optimizer}")
+        return create_optimizer(
+            self._optimizer,
+            params,
+            lr=self._lr,
+            weight_decay=self._weight_decay,
+            optimizer_kwargs=self._optimizer_kwargs,
+        )
 
     def _create_scheduler(self, optimizer: torch.optim.Optimizer) -> dict:
         """Create scheduler config."""
-        sched_kwargs = self._scheduler_kwargs.copy()
-        interval = sched_kwargs.pop("interval", "step")
-        frequency = sched_kwargs.pop("frequency", 1)
-
-        if isinstance(self._scheduler, dict):
-            sched_class_path = self._scheduler["class"]
-            sched_params = self._scheduler.get("params", {})
-            sched_kwargs.update(sched_params)
-            scheduler_cls = self._import_class(sched_class_path)
-            scheduler = scheduler_cls(optimizer, **sched_kwargs)
-            return {
-                "scheduler": scheduler,
-                "interval": interval,
-                "frequency": frequency,
-            }
-
-        scheduler_name = self._scheduler.lower()
-
-        if scheduler_name == "cosine":
-            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-                optimizer,
-                T_max=sched_kwargs.pop(
-                    "T_max", self.trainer.estimated_stepping_batches
-                ),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "step":
-            scheduler = torch.optim.lr_scheduler.StepLR(
-                optimizer,
-                step_size=sched_kwargs.pop("step_size", 8),
-                gamma=sched_kwargs.pop("gamma", 0.1),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "multistep":
-            scheduler = torch.optim.lr_scheduler.MultiStepLR(
-                optimizer,
-                milestones=sched_kwargs.pop("milestones", [8, 11]),
-                gamma=sched_kwargs.pop("gamma", 0.1),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "onecycle":
-            scheduler = torch.optim.lr_scheduler.OneCycleLR(
-                optimizer,
-                max_lr=sched_kwargs.pop("max_lr", self._lr * 10),
-                total_steps=sched_kwargs.pop(
-                    "total_steps", self.trainer.estimated_stepping_batches
-                ),
-                **sched_kwargs,
-            )
-        else:
-            raise ValueError(f"Unknown scheduler: {self._scheduler}")
-
-        return {"scheduler": scheduler, "interval": interval, "frequency": frequency}
-
-    def _import_class(self, class_path: str):
-        """Import a class from a fully qualified path."""
-        import importlib
-
-        if "." not in class_path:
-            raise ValueError(f"Class path must be fully qualified, got: {class_path}")
-
-        module_path, class_name = class_path.rsplit(".", 1)
-        module = importlib.import_module(module_path)
-        return getattr(module, class_name)
-
-    def on_before_optimizer_step(self, optimizer) -> None:
-        """Hook for gradient norm logging."""
-        if self._logging_config.log_gradient_norm:
-            grad_norm = self._compute_gradient_norm()
-            self.log("train/grad_norm", grad_norm, on_step=True, on_epoch=False)
-
-        if self._logging_config.log_weight_norm:
-            weight_norm = self._compute_weight_norm()
-            self.log("train/weight_norm", weight_norm, on_step=True, on_epoch=False)
-
-    def _compute_gradient_norm(self) -> torch.Tensor:
-        total_norm = 0.0
-        for p in self.parameters():
-            if p.grad is not None:
-                param_norm = p.grad.data.norm(2)
-                total_norm += param_norm.item() ** 2
-        return torch.tensor(total_norm**0.5, device=self.device)
-
-    def _compute_weight_norm(self) -> torch.Tensor:
-        total_norm = 0.0
-        for p in self.parameters():
-            param_norm = p.data.norm(2)
-            total_norm += param_norm.item() ** 2
-        return torch.tensor(total_norm**0.5, device=self.device)
+        return create_scheduler(
+            self._scheduler,
+            optimizer,
+            module=self,
+            lr=self._lr,
+            scheduler_kwargs=self._scheduler_kwargs,
+            warmup_epochs=self._warmup_epochs,
+            warmup_start_factor=self._warmup_start_factor,
+            default_cosine_interval="step",
+            default_step_size=8,
+            default_milestones=(8, 11),
+            default_plateau_monitor="val/map",
+            default_plateau_mode="max",
+        )

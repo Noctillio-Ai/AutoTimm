@@ -43,8 +43,8 @@ def main():
     parser.add_argument(
         "--input-size",
         type=int,
-        default=224,
-        help="Input image size for tracing (default: 224)",
+        default=None,
+        help="Input image size for tracing (default: from hparams or 224)",
     )
     parser.add_argument(
         "--opset-version",
@@ -71,9 +71,14 @@ def main():
         hp = _get_hparams(args.hparams_yaml, args.checkpoint)
         overrides = _build_load_overrides(hp)
 
-        # Determine input size from model hparams if available
+        # Determine input size: explicit CLI flag > hparams > 224
         input_size = _resolve_input_size(
-            args.checkpoint, cls, args.input_size, args.hparams_yaml
+            args.checkpoint,
+            cls,
+            default_size=224,
+            hparams_yaml=args.hparams_yaml,
+            hp=hp,
+            explicit_size=args.input_size,
         )
         example_input = torch.randn(1, 3, input_size, input_size)
 

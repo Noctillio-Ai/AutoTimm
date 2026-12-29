@@ -103,18 +103,22 @@ from PIL import Image
 import numpy as np
 
 mask = Image.open("path/to/mask.png")
-print(f"Mode: {mask.mode}")  # Should be 'L' (grayscale)
+print(f"Mode: {mask.mode}")  # 'L' (grayscale) or 'P' (palette, e.g. Pascal VOC)
 print(f"Unique values: {np.unique(np.array(mask))}")  # Should be [0, 1, ..., num_classes-1, 255]
 ```
 
+!!! note "Pascal VOC Palette Masks (`mode='P'`)"
+    AutoTimm always decodes segmentation masks via PIL (even when using `image_backend="opencv"` for images), which preserves exact palette class indices for Pascal VOC and other indexed PNG masks without converting them to luminance.
+
 **Solutions:**
 
-1. **Masks are RGB instead of single-channel:**
+1. **Masks are true 3-channel RGB instead of single-channel (`L`) or indexed palette (`P`):**
 ```python
-# Convert RGB masks to single-channel
+# Map RGB colors to class IDs (or convert grayscale-saved RGB masks to 'L')
 mask_rgb = Image.open("mask.png")
-mask_gray = mask_rgb.convert('L')
-mask_gray.save("mask_fixed.png")
+if mask_rgb.mode == "RGB":
+    mask_gray = mask_rgb.convert("L")
+    mask_gray.save("mask_fixed.png")
 ```
 
 2. **Pixel values out of range:**

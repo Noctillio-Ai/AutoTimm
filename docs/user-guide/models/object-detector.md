@@ -12,6 +12,15 @@ FCOS-style anchor-free object detector that combines timm backbones with Feature
 ```python
 from autotimm import ObjectDetector, MetricConfig
 
+# Quick start: metrics="default" (or omitted) enables COCO bbox mAP on val/test
+model = ObjectDetector(
+    backbone="resnet50",
+    num_classes=80,  # COCO has 80 classes
+    metrics="default",
+    lr=1e-4,
+)
+
+# Or configure metrics explicitly
 metrics = [
     MetricConfig(
         name="mAP",
@@ -25,11 +34,16 @@ metrics = [
 
 model = ObjectDetector(
     backbone="resnet50",
-    num_classes=80,  # COCO has 80 classes
+    num_classes=80,
     metrics=metrics,
     lr=1e-4,
 )
 ```
+
+!!! tip "Model Summary, Direct Inference & Checkpoint Metadata"
+    - Call `model.summary(input_size=640, run_forward=True)` for a parameter breakdown and dry-run shape check.
+    - Call `model.predict(image)` directly with a `PIL.Image`, `np.ndarray`, `str` / `Path`, `torch.Tensor`, or a list of images.
+    - `class_names`, `image_size`, and `data_config` are automatically embedded into `hparams` at `on_fit_start` and restored when loading checkpoints.
 
 ## Architecture
 
@@ -77,6 +91,7 @@ model = ObjectDetector(backbone="vit_base_patch16_224", num_classes=80, metrics=
 
 **Notes:**
 
+- **4-stage backbones supported out of the box**: Modern 4-stage backbones such as `convnext_*` and `swin_*` work directly by name — AutoTimm automatically adapts `out_indices` from `(2, 3, 4)` to `(1, 2, 3)` (strides 8/16/32) when needed, while still respecting any custom `FeatureBackboneConfig.out_indices` you provide explicitly.
 - Swin Transformers work best for detection due to hierarchical features
 - Transformers require smaller batch sizes (8-16) due to higher memory usage
 - Use lower learning rates (1e-4 to 1e-5) with transformer backbones
@@ -138,26 +153,30 @@ model = ObjectDetector(
 )
 ```
 
-## Optimizer and Scheduler
+## Optimizer, Scheduler & Fine-Tuning
 
 ```python
 model = ObjectDetector(
-    backbone="resnet50",
+    backbone="swin_tiny_patch4_window7_224",
     num_classes=80,
-    metrics=metrics,
-    lr=1e-4,               # Learning rate (1e-4 for detection)
-    weight_decay=1e-4,     # Weight decay
-    optimizer="adamw",     # "adamw", "sgd", etc.
-    scheduler="multistep", # Multi-step LR schedule for COCO
-    scheduler_kwargs={"milestones": [8, 11], "gamma": 0.1},
+    metrics="default",
+    lr=2e-4,               # Head / FPN learning rate
+    weight_decay=0.05,
+    optimizer="adamw",     # Any PyTorch/timm optimizer, dict, class, or callable
+    backbone_lr_mult=0.1,  # Train backbone at 0.1x lr
+    layer_decay=0.75,      # Layer-wise LR decay from deepest to shallowest
+    scheduler="cosine",    # Or "multistep", any PyTorch/timm scheduler, dict, class, or callable
+    warmup_epochs=2,       # Linear LR warmup
 )
 ```
 
 Common schedules for object detection:
 
-- **MultiStep**: Drop LR at specific epochs (standard for COCO)
-- **Cosine**: Smooth decay over training
+- **MultiStep**: Drop LR at specific epochs (standard for COCO, e.g., `scheduler="multistep", scheduler_kwargs={"milestones": [8, 11], "gamma": 0.1}`)
+- **Cosine**: Smooth decay over training (works well with `warmup_epochs` for Swin/transformers)
 - **Step**: Drop LR every N epochs
+
+See [Metrics, Optimizers & LR Schedulers](../training/optimizers-schedulers-metrics.md) for all supported optimizers, schedulers, and custom components, and [Fine-Tuning & Training Vision Transformers](../guides/transformer-training.md) for `GradualUnfreezeCallback` and transformer detection recipes.
 
 ## Freeze Backbone
 
@@ -197,13 +216,14 @@ model = ObjectDetector(
 
 ### torch.compile (PyTorch 2.0+)
 
-**Enabled by default** for automatic optimization:
+**Enabled by default** (`compile_model=True`) for automatic optimization. Use `compile_model="auto"` to compile when supported and silently skip on unsupported platforms (MPS/Windows) or compile errors:
 
 ```python
-# Default: torch.compile enabled
+# Default: torch.compile enabled (or use compile_model="auto")
 model = ObjectDetector(
     backbone="resnet50",
     num_classes=80,
+    compile_model="auto",
 )
 ```
 
@@ -227,6 +247,8 @@ model = ObjectDetector(
 
 **What gets compiled:** Backbone + FPN + Detection Head
 
+**Portable Checkpoints:** `_orig_mod.` prefixes are automatically stripped on save and adapted on load, so checkpoints load seamlessly across compiled and uncompiled models and platforms.
+
 See [ImageClassifier Performance Optimization](image-classifier.md#performance-optimization) for compile mode details.
 
 ## Full Parameter Reference
@@ -235,14 +257,19 @@ See [ImageClassifier Performance Optimization](image-classifier.md#performance-o
 ObjectDetector(
     backbone="resnet50",                    # Model name or FeatureBackboneConfig
     num_classes=80,                         # Number of object classes
-    metrics=metrics,                        # MetricManager or list of MetricConfig
+    metrics="default",                      # MetricManager, list of MetricConfig, "default", or None
     logging_config=None,                    # LoggingConfig for enhanced logging
+    transform_config=None,                  # TransformConfig for built-in preprocessing
     lr=1e-4,                                # Learning rate
     weight_decay=1e-4,                      # Weight decay
-    optimizer="adamw",                      # Optimizer name or dict
+    optimizer="adamw",                      # Optimizer name, dict, class, or callable
     optimizer_kwargs=None,                  # Extra optimizer kwargs
-    scheduler="cosine",                     # Scheduler name, dict, or None
+    scheduler="cosine",                     # Scheduler name, dict, class, callable, or None
     scheduler_kwargs=None,                  # Extra scheduler kwargs
+    backbone_lr_mult=1.0,                   # Differential LR multiplier for backbone
+    layer_decay=None,                       # Layer-wise LR decay factor in (0.0, 1.0]
+    warmup_epochs=0,                        # Linear LR warmup epochs
+    warmup_start_factor=0.01,               # Initial LR factor at warmup start
     fpn_channels=256,                       # Number of FPN channels
     head_num_convs=4,                       # Conv layers in detection head
     focal_alpha=0.25,                       # Focal loss alpha
@@ -256,7 +283,7 @@ ObjectDetector(
     freeze_backbone=False,                  # Freeze backbone weights
     strides=(8, 16, 32, 64, 128),          # FPN strides
     regress_ranges=None,                    # Custom regression ranges
-    compile_model=True,                     # Enable torch.compile (PyTorch 2.0+)
+    compile_model=True,                     # True, False, or "auto" (PyTorch 2.0+)
     compile_kwargs=None,                    # Custom torch.compile options
     detection_arch="fcos",                  # Detection architecture ("fcos" or "yolox")
     cls_loss_fn=None,                       # Custom classification loss (string from registry, nn.Module, or None)
@@ -375,6 +402,8 @@ pip install transformers
 
 ## See Also
 
+- [Fine-Tuning & Training Vision Transformers](../guides/transformer-training.md) - Swin / transformer detection, differential LRs, `layer_decay`, and `GradualUnfreezeCallback`
+- [Metrics, Optimizers & LR Schedulers](../training/optimizers-schedulers-metrics.md) - All built-in and custom metrics, optimizers, and schedulers
 - [Object Detection Data](../data-loading/object-detection-data.md) - Data loading for detection
 - [Object Detection Inference](../inference/object-detection-inference.md) - Making predictions
 - [Image Classifier](image-classifier.md) - Classification models

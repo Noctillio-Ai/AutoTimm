@@ -37,6 +37,7 @@ nav = [
         ]},
         { "Training" = [
             { "Overview" = "user-guide/training/training.md" },
+            { "Metrics, Optimizers & Schedulers" = "user-guide/training/optimizers-schedulers-metrics.md" },
             { "Dataset Preparation" = "user-guide/training/dataset-preparation.md" },
             { "Loss Comparison" = "user-guide/training/loss-comparison.md" },
             { "Advanced Customization" = "user-guide/training/advanced-customization.md" },
@@ -77,6 +78,7 @@ nav = [
             { "Model Export" = "user-guide/inference/model-export.md" },
         ]},
         { "Guides" = [
+            { "Transformers: Fine-Tuning & From Scratch" = "user-guide/guides/transformer-training.md" },
             { "Reproducibility" = "user-guide/guides/reproducibility.md" },
             { "Logging" = "user-guide/guides/logging.md" },
             { "Migration Guide" = "user-guide/guides/migration.md" },

@@ -1,6 +1,9 @@
 # CSV-based AutoTimm CLI config for image classification.
+#
 # Usage:
 #   autotimm fit --config examples/cli/classification_csv.yaml
+#   autotimm fit --config examples/cli/classification_csv.yaml --trainer.devices "[0, 1]"
+#   autotimm test --config examples/cli/classification_csv.yaml --ckpt_path best.ckpt
 
 model:
   class_path: autotimm.ImageClassifier
@@ -8,6 +11,8 @@ model:
     backbone: resnet50
     num_classes: 10
     lr: 1e-3
+    compile_model: auto
+    # Explicit custom metrics (or use `metrics: default` for Accuracy + macro F1)
     metrics:
       - name: accuracy
         backend: torchmetrics
@@ -33,7 +38,7 @@ model:
 data:
   class_path: autotimm.ImageDataModule
   init_args:
-    # Use CSV mode: provide paths to CSV files with 'image_path,label' columns
+    # CSV mode: provide paths to CSV files with 'image_path,label' columns
     train_csv: ./data/train.csv
     val_csv: ./data/val.csv
     test_csv: ./data/test.csv
@@ -44,17 +49,17 @@ data:
     image_size: 224
     num_workers: 4
     transform_backend: torchvision
+    image_backend: auto  # Options: auto, pil, opencv
 
 trainer:
   max_epochs: 20
   accelerator: auto
-  devices: auto
+  devices: auto  # Or explicit GPU indices, e.g. [0, 1]
   precision: 32
   fast_dev_run: false
   enable_checkpointing: true
   checkpoint_monitor: val/accuracy
   checkpoint_mode: max
-  # Configure loggers (TensorBoard + CSV logger)
   logger:
     - backend: tensorboard
       params:
@@ -65,10 +70,9 @@ trainer:
       params:
         save_dir: logs/csv
 
-  # Keep tuner disabled by default; enable explicitly if desired
   tuner_config: false
 
-# Example overrides when running locally:
+# Example overrides:
 # autotimm fit --config examples/cli/classification_csv.yaml \
 #   --model.init_args.lr 5e-4 \
 #   --trainer.max_epochs 30

@@ -1,548 +1,331 @@
-"""Example: Custom Datasets & Advanced Augmentation with HuggingFace Models.
+"""Custom datasets, advanced augmentation, and data validation with HF Hub models.
 
-This example demonstrates advanced data handling techniques:
-- Loading custom image datasets (folder structure, CSV manifest)
-- Advanced augmentation strategies (AutoAugment, RandAugment, TrivialAugment)
-- Handling imbalanced datasets (weighted sampling, focal loss)
-- Multi-class vs multi-label classification
-- Data validation and quality checks
-- Custom collate functions
+This example is a self-contained guide demonstrating modern AutoTimm data
+patterns paired with Hugging Face Hub timm backbones (``hf-hub:timm/...``):
+- Custom folder datasets with ``TransformConfig`` and ``image_backend``
+- Native CSV dataset loading (``ImageDataModule(train_csv=...)``)
+- Built-in augmentation presets (RandAugment, TrivialAugment, AutoAugment,
+  Albumentations ``"strong"``) and built-in MixUp (``mixup_alpha``)
+- Imbalanced datasets via ``balanced_sampling=True``
+- Native multi-label classification (``MultiLabelImageDataModule`` + ``multi_label=True``)
+- Dataset quality validation helper (corrupted/grayscale/duplicate detection)
 
 Usage:
-    python examples/hf_custom_data.py
+    python examples/data_training/hf_custom_data.py
 """
 
 from __future__ import annotations
 
-
-def example_1_custom_folder_dataset():
-    """Example 1: Loading custom folder-based datasets."""
-    print("=" * 80)
-    print("Example 1: Custom Folder Dataset (ImageFolder format)")
-    print("=" * 80)
-
-    print("\nExpected directory structure:")
-    print("""
-    /path/to/dataset/
-      train/
-        class_1/
-          image_001.jpg
-          image_002.jpg
-          ...
-        class_2/
-          image_001.jpg
-          ...
-        class_3/
-          ...
-      val/
-        class_1/
-          ...
-        class_2/
-          ...
-    """)
-
-    print("Loading custom dataset with ImageDataModule:")
-    example_code = """
-from autotimm import ImageDataModule
-
-# Method 1: Using ImageDataModule (simplest)
-data = ImageDataModule(
-    data_dir="/path/to/dataset",
-    image_size=224,
-    batch_size=32,
-    num_workers=4,
-    # Optional: specify transforms
-    train_preset="augmentation_heavy",
-    val_preset="inference",
-)
-
-# Setup and discover classes
-data.setup("fit")
-print(f"Discovered {data.num_classes} classes")
-print(f"Train size: {len(data.train_dataset)}")
-print(f"Val size: {len(data.val_dataset)}")
-
-# Create model
-from autotimm import ImageClassifier
-model = ImageClassifier(
-    backbone="hf-hub:timm/convnext_tiny.fb_in22k_ft_in1k",
-    num_classes=data.num_classes,
-)
-
-# Train
-from autotimm import AutoTrainer
-trainer = AutoTrainer(max_epochs=10)
-trainer.fit(model, datamodule=data)
-"""
-
-    print(example_code)
-
-    print("\n✓ ImageDataModule automatically:")
-    print("  • Discovers classes from folder names")
-    print("  • Applies appropriate transforms")
-    print("  • Handles train/val/test splits")
-    print("  • Supports all timm data configs")
-
-
-def example_2_csv_manifest_dataset():
-    """Example 2: Loading from CSV manifest."""
-    print("\n" + "=" * 80)
-    print("Example 2: CSV Manifest Dataset")
-    print("=" * 80)
-
-    print("\nCSV format example (train.csv):")
-    print("""
-    image_path,label
-    /data/images/img001.jpg,0
-    /data/images/img002.jpg,2
-    /data/images/img003.jpg,1
-    /data/images/img004.jpg,0
-    ...
-    """)
-
-    print("\nCustom PyTorch Dataset:")
-    example_code = '''
-import pandas as pd
-from torch.utils.data import Dataset
-from PIL import Image
-
-class CSVDataset(Dataset):
-    """Dataset loading from CSV manifest."""
-
-    def __init__(self, csv_path: str, transform=None):
-        self.df = pd.read_csv(csv_path)
-        self.transform = transform
-
-    def __len__(self):
-        return len(self.df)
-
-    def __getitem__(self, idx):
-        row = self.df.iloc[idx]
-
-        # Load image
-        image = Image.open(row['image_path']).convert('RGB')
-
-        # Apply transforms
-        if self.transform:
-            image = self.transform(image)
-
-        label = row['label']
-        return image, label
-
-# Create datasets
-from autotimm.data import get_transforms
-
-train_transform = get_transforms(224, "augmentation_medium", "torchvision")
-val_transform = get_transforms(224, "inference", "torchvision")
-
-train_dataset = CSVDataset("train.csv", transform=train_transform)
-val_dataset = CSVDataset("val.csv", transform=val_transform)
-
-# Create dataloaders
-train_loader = DataLoader(
-    train_dataset,
-    batch_size=32,
-    shuffle=True,
-    num_workers=4,
-)
-val_loader = DataLoader(
-    val_dataset,
-    batch_size=64,
-    shuffle=False,
-    num_workers=4,
-)
-'''
-
-    print(example_code)
-
-    print("\n✓ CSV approach benefits:")
-    print("  • Flexible: store metadata, image paths, multiple labels")
-    print("  • Easy filtering and sampling")
-    print("  • Good for complex datasets")
-
-
-def example_3_advanced_augmentation():
-    """Example 3: Advanced augmentation strategies."""
-    print("\n" + "=" * 80)
-    print("Example 3: Advanced Augmentation Strategies")
-    print("=" * 80)
-
-    print("\nAutoAugment: Automatically learned augmentation policies")
-    print("  • Policies learned from CIFAR-10, ImageNet, or SVHN")
-    print("  • Combines multiple augmentations with learned magnitude")
-
-    print("\nRandAugment: Random augmentation with controllable magnitude")
-    print("  • N: number of augmentation operations (typically 2)")
-    print("  • M: magnitude of augmentations (0-30)")
-
-    print("\nTrivialAugment: Simple random augmentation")
-    print("  • One random operation per image")
-    print("  • Random magnitude")
-    print("  • Surprisingly effective despite simplicity")
-
-    example_code = """
-import torchvision.transforms as T
-
-# AutoAugment (learned policies)
-autoaugment_transform = T.Compose([
-    T.Resize(256),
-    T.RandomCrop(224),
-    T.AutoAugment(policy=T.AutoAugmentPolicy.IMAGENET),
-    T.ToTensor(),
-    T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-])
-
-# RandAugment (N=2, M=10)
-randaugment_transform = T.Compose([
-    T.Resize(256),
-    T.RandomCrop(224),
-    T.RandAugment(num_ops=2, magnitude=10),
-    T.ToTensor(),
-    T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-])
-
-# TrivialAugment (simplest, often best)
-trivialaugment_transform = T.Compose([
-    T.Resize(256),
-    T.RandomCrop(224),
-    T.TrivialAugmentWide(),
-    T.ToTensor(),
-    T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-])
-
-# CutMix and MixUp (best done as collate_fn)
-from autotimm.data.mixup import Mixup
-
-mixup_fn = Mixup(
-    mixup_alpha=0.2,        # MixUp alpha
-    cutmix_alpha=1.0,       # CutMix alpha
-    prob=0.5,               # Probability to apply
-    num_classes=num_classes,
-)
-
-# Use in training loop
-for images, labels in train_loader:
-    if training:
-        images, labels = mixup_fn(images, labels)
-    outputs = model(images)
-    loss = criterion(outputs, labels)
-"""
-
-    print(example_code)
-
-    print("\n✓ When to use each:")
-    print("  • Small dataset (<10k): TrivialAugment or RandAugment")
-    print("  • Medium dataset (10k-100k): RandAugment or AutoAugment")
-    print("  • Large dataset (>100k): BasicAugment is often sufficient")
-    print("  • Always try: MixUp or CutMix (1-2% improvement)")
-
-
-def example_4_imbalanced_datasets():
-    """Example 4: Handling imbalanced datasets."""
-    print("\n" + "=" * 80)
-    print("Example 4: Handling Imbalanced Datasets")
-    print("=" * 80)
-
-    print("\nProblem: Class imbalance hurts performance")
-    print("  • Model biased toward majority class")
-    print("  • Poor performance on minority classes")
-    print("  • Common in real-world datasets")
-
-    print("\nSolution 1: Weighted Random Sampling")
-    example_code = """
-from torch.utils.data import WeightedRandomSampler
-import numpy as np
-
-# Compute class weights
-class_counts = np.bincount(train_labels)
-class_weights = 1. / class_counts
-sample_weights = class_weights[train_labels]
-
-# Create weighted sampler
-sampler = WeightedRandomSampler(
-    weights=sample_weights,
-    num_samples=len(sample_weights),
-    replacement=True,
-)
-
-# Use with DataLoader
-train_loader = DataLoader(
-    train_dataset,
-    batch_size=32,
-    sampler=sampler,  # Note: don't use shuffle=True with sampler
-    num_workers=4,
-)
-"""
-
-    print(example_code)
-
-    print("\nSolution 2: Focal Loss")
-    example_code2 = '''
-import torch.nn as nn
-import torch.nn.functional as F
-
-class FocalLoss(nn.Module):
-    """Focal Loss for addressing class imbalance."""
-
-    def __init__(self, alpha=0.25, gamma=2.0):
-        super().__init__()
-        self.alpha = alpha
-        self.gamma = gamma
-
-    def forward(self, inputs, targets):
-        ce_loss = F.cross_entropy(inputs, targets, reduction='none')
-        pt = torch.exp(-ce_loss)
-        focal_loss = self.alpha * (1 - pt) ** self.gamma * ce_loss
-        return focal_loss.mean()
-
-# Use with model
-model = ImageClassifier(
-    backbone="hf-hub:timm/resnet50.a1_in1k",
-    num_classes=num_classes,
-    loss_fn=FocalLoss(alpha=0.25, gamma=2.0),
-)
-'''
-
-    print(example_code2)
-
-    print("\nSolution 3: Class Weights in Loss")
-    example_code3 = """
-import torch
-
-# Compute class weights
-class_counts = torch.bincount(torch.tensor(train_labels))
-class_weights = 1.0 / class_counts.float()
-class_weights = class_weights / class_weights.sum() * len(class_weights)
-
-# Use with CrossEntropy
-criterion = nn.CrossEntropyLoss(weight=class_weights)
-"""
-
-    print(example_code3)
-
-    print("\n✓ Which approach to use:")
-    print("  • Mild imbalance (1:10): Weighted sampling")
-    print("  • Severe imbalance (1:100): Focal Loss + sampling")
-    print("  • Very severe (1:1000): Resample + data augmentation + Focal Loss")
-
-
-def example_5_multi_label_classification():
-    """Example 5: Multi-label classification."""
-    print("\n" + "=" * 80)
-    print("Example 5: Multi-label Classification")
-    print("=" * 80)
-
-    print("\nMulti-class vs Multi-label:")
-    print("  • Multi-class: Each image has ONE label (cat OR dog OR bird)")
-    print("  • Multi-label: Each image can have MULTIPLE labels (cat AND outdoor)")
-
-    example_code = '''
-import torch
-import torch.nn as nn
-
-# Custom dataset for multi-label
-class MultiLabelDataset(Dataset):
-    def __init__(self, images, labels, transform=None):
-        """
-        Args:
-            labels: List of label lists, e.g., [[0,2,5], [1], [3,4]]
-        """
-        self.images = images
-        self.labels = labels
-        self.transform = transform
-        self.num_classes = max(max(label_list) for label_list in labels) + 1
-
-    def __getitem__(self, idx):
-        image = self.images[idx]
-        if self.transform:
-            image = self.transform(image)
-
-        # Convert to multi-hot encoding
-        label_vector = torch.zeros(self.num_classes)
-        for label in self.labels[idx]:
-            label_vector[label] = 1.0
-
-        return image, label_vector
-
-# Model for multi-label (use sigmoid, not softmax!)
-model = ImageClassifier(
-    backbone="hf-hub:timm/convnext_tiny.fb_in1k",
-    num_classes=num_labels,
-)
-
-# Override forward to use sigmoid
-class MultiLabelClassifier(ImageClassifier):
-    def forward(self, x):
-        logits = super().forward(x)
-        if isinstance(logits, dict):
-            logits = logits['logits']
-        return torch.sigmoid(logits)  # Sigmoid for multi-label!
-
-# Use BCEWithLogitsLoss
-criterion = nn.BCEWithLogitsLoss()
-
-# Training
-for images, labels in train_loader:
-    outputs = model(images)
-    loss = criterion(outputs, labels)
-
-# Inference (threshold = 0.5)
-with torch.inference_mode():
-    outputs = model(images)
-    predictions = (outputs > 0.5).float()
-'''
-
-    print(example_code)
-
-    print("\n✓ Key differences:")
-    print("  • Use sigmoid (not softmax)")
-    print("  • Use BCEWithLogitsLoss (not CrossEntropyLoss)")
-    print("  • Labels are multi-hot vectors (not single integers)")
-    print("  • Metrics: hamming distance, subset accuracy, F1-micro/macro")
-
-
-def example_6_data_validation():
-    """Example 6: Data validation and quality checks."""
-    print("\n" + "=" * 80)
-    print("Example 6: Data Validation & Quality Checks")
-    print("=" * 80)
-
-    print("\nCommon data issues:")
-    print("  • Corrupted images")
-    print("  • Wrong image sizes")
-    print("  • Grayscale instead of RGB")
-    print("  • Class imbalance")
-    print("  • Duplicate images")
-
-    example_code = '''
-from PIL import Image
-from pathlib import Path
-from collections import Counter
 import hashlib
+from collections import Counter
+from pathlib import Path
 
-def validate_dataset(data_dir):
-    """Validate dataset quality."""
-    issues = []
-    image_paths = list(Path(data_dir).rglob("*.jpg")) + \\
-                  list(Path(data_dir).rglob("*.png"))
+from PIL import Image
 
-    print(f"Found {len(image_paths)} images")
 
-    # Track statistics
-    sizes = []
-    channels = []
-    corrupted = []
-    hashes = set()
-    duplicates = []
+def validate_dataset(data_dir: str | Path) -> dict:
+    """Validate image files under ``data_dir`` for common quality issues."""
+    root = Path(data_dir)
+    image_paths = sorted(
+        list(root.rglob("*.jpg"))
+        + list(root.rglob("*.jpeg"))
+        + list(root.rglob("*.png"))
+    )
+
+    sizes: list[tuple[int, int]] = []
+    channels: list[int] = []
+    corrupted: list[tuple[Path, str]] = []
+    seen_hashes: set[str] = set()
+    duplicates: list[Path] = []
 
     for img_path in image_paths:
         try:
-            # Try to load image
-            img = Image.open(img_path)
-            sizes.append(img.size)
-            channels.append(len(img.getbands()))
-
-            # Check for duplicates (via hash)
-            img_hash = hashlib.md5(img.tobytes()).hexdigest()
-            if img_hash in hashes:
-                duplicates.append(img_path)
-            hashes.add(img_hash)
-
-        except Exception as e:
-            corrupted.append((img_path, str(e)))
-
-    # Report findings
-    print(f"\\nValidation Results:")
-    print(f"  • Corrupted: {len(corrupted)}")
-    print(f"  • Duplicates: {len(duplicates)}")
-
-    # Check image sizes
-    size_counter = Counter(sizes)
-    print(f"  • Unique sizes: {len(size_counter)}")
-    print(f"    Most common: {size_counter.most_common(3)}")
-
-    # Check channels
-    channel_counter = Counter(channels)
-    print(f"  • Channel distributions: {dict(channel_counter)}")
-    if 1 in channel_counter:
-        print(f"    WARNING: Found {channel_counter[1]} grayscale images!")
+            with Image.open(img_path) as img:
+                img.load()
+                sizes.append(img.size)
+                channels.append(len(img.getbands()))
+                digest = hashlib.md5(img.tobytes()).hexdigest()
+                if digest in seen_hashes:
+                    duplicates.append(img_path)
+                seen_hashes.add(digest)
+        except Exception as exc:
+            corrupted.append((img_path, str(exc)))
 
     return {
-        'corrupted': corrupted,
-        'duplicates': duplicates,
-        'sizes': sizes,
-        'channels': channels,
+        "total_images": len(image_paths),
+        "corrupted": corrupted,
+        "duplicates": duplicates,
+        "size_counts": Counter(sizes),
+        "channel_counts": Counter(channels),
     }
 
-# Run validation
-results = validate_dataset("/path/to/dataset")
 
-# Remove corrupted images
-for corrupted_path, error in results['corrupted']:
-    print(f"Removing corrupted: {corrupted_path}")
-    # corrupted_path.unlink()  # Uncomment to actually delete
-'''
+def example_1_custom_folder_dataset():
+    """Example 1: Custom ImageFolder dataset with TransformConfig and HF Hub model."""
+    print("=" * 80)
+    print("Example 1: Custom Folder Dataset + TransformConfig + HF Hub Model")
+    print("=" * 80)
 
-    print(example_code)
+    print(
+        """
+Expected directory structure:
+    /path/to/dataset/
+      train/
+        class_1/*.jpg
+        class_2/*.jpg
+      val/
+        class_1/*.jpg
+        class_2/*.jpg
 
-    print("\n✓ Best practices:")
-    print("  • Always validate before training")
-    print("  • Check for corrupted/duplicate images")
-    print("  • Verify class balance")
-    print("  • Ensure consistent image formats (RGB)")
-    print("  • Document data statistics")
+Code:
+    from autotimm import (
+        AutoTrainer,
+        ImageClassifier,
+        ImageDataModule,
+        TransformConfig,
+    )
+
+    backbone = "hf-hub:timm/convnext_tiny.fb_in22k_ft_in1k"
+
+    transform_config = TransformConfig(
+        preset="strong",
+        backend="albumentations",
+        image_backend="auto",  # Options: "auto", "pil", "opencv"
+        image_size=224,
+        use_timm_config=True,
+    )
+
+    data = ImageDataModule(
+        data_dir="/path/to/dataset",
+        batch_size=32,
+        num_workers=4,
+        transform_config=transform_config,
+        backbone=backbone,
+    )
+    data.setup("fit")
+
+    model = ImageClassifier(
+        backbone=backbone,
+        num_classes=data.num_classes,
+        metrics="default",
+        transform_config=transform_config,
+        compile_model="auto",
+    )
+    print(model.summary()["formatted"])
+
+    trainer = AutoTrainer(max_epochs=10, precision="bf16-mixed")
+    trainer.fit(model, datamodule=data)
+
+    # Direct raw-image inference
+    probs = model.predict("/path/to/test.jpg", return_probs=True)
+"""
+    )
+
+
+def example_2_csv_manifest_dataset():
+    """Example 2: Native CSV loading with ImageDataModule."""
+    print("=" * 80)
+    print("Example 2: Native CSV Loading (no custom Dataset class required)")
+    print("=" * 80)
+
+    print(
+        """
+CSV format (train.csv / val.csv):
+    image_path,label
+    img_001.jpg,cat
+    img_002.jpg,dog
+    img_003.jpg,bird
+
+Code:
+    from autotimm import AutoTrainer, ImageClassifier, ImageDataModule
+
+    data = ImageDataModule(
+        train_csv="train.csv",
+        val_csv="val.csv",
+        image_dir="./images",
+        image_size=224,
+        batch_size=32,
+        num_workers=4,
+        image_backend="auto",  # Options: "auto", "pil", "opencv"
+    )
+    data.setup("fit")
+
+    model = ImageClassifier(
+        backbone="hf-hub:timm/resnet50.a1_in1k",
+        num_classes=data.num_classes,
+        metrics="default",
+        compile_model="auto",
+    )
+    AutoTrainer(max_epochs=10).fit(model, datamodule=data)
+
+See examples/data_training/csv_classification.py for a runnable end-to-end script.
+"""
+    )
+
+
+def example_3_advanced_augmentation():
+    """Example 3: Built-in augmentation presets and MixUp."""
+    print("=" * 80)
+    print("Example 3: Built-in Augmentation Presets & MixUp")
+    print("=" * 80)
+
+    print(
+        """
+Torchvision presets:  "default", "light", "autoaugment", "randaugment", "trivialaugment"
+Albumentations presets: "default", "light", "strong"
+
+Code:
+    from autotimm import ImageClassifier, ImageDataModule, TransformConfig
+
+    # TrivialAugment / RandAugment with torchvision
+    tv_config = TransformConfig(
+        backend="torchvision",
+        preset="randaugment",
+        randaugment_num_ops=2,
+        randaugment_magnitude=9,
+        image_size=224,
+    )
+
+    # Strong geometric + photometric augmentation with Albumentations
+    albu_config = TransformConfig(
+        backend="albumentations",
+        preset="strong",
+        image_backend="opencv",
+        image_size=224,
+    )
+
+    data = ImageDataModule(
+        data_dir="/path/to/dataset",
+        transform_config=albu_config,
+        backbone="hf-hub:timm/convnext_tiny.fb_in22k_ft_in1k",
+    )
+
+    # Enable MixUp and label smoothing directly on ImageClassifier
+    model = ImageClassifier(
+        backbone="hf-hub:timm/convnext_tiny.fb_in22k_ft_in1k",
+        num_classes=10,
+        metrics="default",
+        mixup_alpha=0.2,
+        label_smoothing=0.1,
+        compile_model="auto",
+    )
+"""
+    )
+
+
+def example_4_imbalanced_datasets():
+    """Example 4: Handling imbalanced datasets with balanced_sampling."""
+    print("=" * 80)
+    print("Example 4: Imbalanced Datasets with balanced_sampling=True")
+    print("=" * 80)
+
+    print(
+        """
+Code:
+    from autotimm import AutoTrainer, ImageClassifier, ImageDataModule, LoggingConfig
+
+    data = ImageDataModule(
+        data_dir="/path/to/imbalanced_dataset",
+        image_size=224,
+        batch_size=32,
+        balanced_sampling=True,  # Uses WeightedRandomSampler automatically
+    )
+    data.setup("fit")
+    print(data.summary())
+
+    model = ImageClassifier(
+        backbone="hf-hub:timm/resnet50.a1_in1k",
+        num_classes=data.num_classes,
+        metrics="default",
+        logging_config=LoggingConfig(
+            log_learning_rate=False,
+            log_gradient_norm=False,
+            log_confusion_matrix=True,
+        ),
+        compile_model="auto",
+    )
+    AutoTrainer(
+        max_epochs=20,
+        checkpoint_monitor="val/f1",
+        checkpoint_mode="max",
+    ).fit(model, datamodule=data)
+
+See examples/data_training/balanced_sampling.py for custom per-class metrics.
+"""
+    )
+
+
+def example_5_multi_label_classification():
+    """Example 5: Native multi-label classification."""
+    print("=" * 80)
+    print("Example 5: Native Multi-Label Classification")
+    print("=" * 80)
+
+    print(
+        """
+CSV format (train.csv):
+    image_path,cat,dog,outdoor,indoor
+    img_001.jpg,1,0,1,0
+    img_002.jpg,0,1,0,1
+
+Code:
+    from autotimm import AutoTrainer, ImageClassifier, MultiLabelImageDataModule
+
+    data = MultiLabelImageDataModule(
+        train_csv="train.csv",
+        val_csv="val.csv",
+        image_dir="./images",
+        image_size=224,
+        batch_size=32,
+        image_backend="auto",
+    )
+    data.setup("fit")
+
+    model = ImageClassifier(
+        backbone="hf-hub:timm/convnext_tiny.fb_in1k",
+        num_classes=len(data.label_names),
+        multi_label=True,       # Uses BCEWithLogitsLoss + sigmoid predictions
+        threshold=0.5,
+        metrics="default",      # Auto-configures MultilabelAccuracy + MultilabelF1Score
+        compile_model="auto",
+    )
+    AutoTrainer(max_epochs=10).fit(model, datamodule=data)
+
+See examples/data_training/multilabel_classification.py for a runnable script.
+"""
+    )
+
+
+def example_6_data_validation():
+    """Example 6: Programmatic dataset validation helper."""
+    print("=" * 80)
+    print("Example 6: Dataset Validation & Quality Checks")
+    print("=" * 80)
+
+    print(
+        """
+Call ``validate_dataset("/path/to/dataset")`` from this module before training
+to check for:
+  - Corrupted or unreadable images
+  - Exact duplicate images (MD5 digest check)
+  - Grayscale images mixed into an RGB dataset
+  - Unexpected image dimensions
+"""
+    )
 
 
 def main():
-    """Run all examples."""
+    """Print the modern custom data guide."""
     print("\n" + "=" * 80)
-    print("Custom Datasets & Advanced Augmentation with HuggingFace Models")
+    print("Custom Datasets & Advanced Augmentation with HuggingFace Hub Models")
     print("=" * 80)
-    print("\nThis example demonstrates advanced data handling techniques")
-    print("for real-world datasets.\n")
 
-    # Run examples
     example_1_custom_folder_dataset()
     example_2_csv_manifest_dataset()
     example_3_advanced_augmentation()
     example_4_imbalanced_datasets()
     example_5_multi_label_classification()
     example_6_data_validation()
-
-    print("\n" + "=" * 80)
-    print("Key Takeaways")
-    print("=" * 80)
-    print("\n1. Dataset loading:")
-    print("   • ImageFolder: simplest for folder-based datasets")
-    print("   • CSV manifest: flexible for complex metadata")
-    print("   • Custom Dataset: ultimate flexibility")
-
-    print("\n2. Augmentation strategies:")
-    print("   • TrivialAugment: best default choice")
-    print("   • RandAugment: when you need control")
-    print("   • MixUp/CutMix: almost always beneficial")
-
-    print("\n3. Imbalanced data:")
-    print("   • Use weighted sampling or focal loss")
-    print("   • Combine multiple techniques for severe imbalance")
-    print("   • Monitor per-class metrics")
-
-    print("\n4. Multi-label classification:")
-    print("   • Use sigmoid activation (not softmax)")
-    print("   • Use BCEWithLogitsLoss")
-    print("   • Evaluate with appropriate metrics")
-
-    print("\n5. Data validation:")
-    print("   • Always validate before training")
-    print("   • Check for corrupted/duplicate images")
-    print("   • Document data statistics")
-
-    print("\nNext steps:")
-    print("• Validate your dataset with checks above")
-    print("• Try TrivialAugment or RandAugment")
-    print("• Implement weighted sampling for imbalanced data")
-    print("• Consider MixUp for regularization")
-    print("• Monitor per-class metrics during training")
 
 
 if __name__ == "__main__":

@@ -13,6 +13,13 @@ from torch import nn
 from torch.utils.data import DataLoader, Subset, WeightedRandomSampler, random_split
 from torchvision import datasets
 
+from autotimm.data._image_io import (
+    is_albumentations_transform,
+    load_image_opencv_pil,
+    resolve_image_backend,
+    sync_datamodule_image_size,
+    validate_image_backend,
+)
 from autotimm.data.transform_config import TransformConfig
 from autotimm.data.transforms import (
     albu_default_eval_transforms,
@@ -48,7 +55,7 @@ class ImageDataModule(pl.LightningDataModule):
             Defaults to the parent directory of ``train_csv``.
         image_column: Name of the CSV column containing image paths.
         label_column: Name of the CSV column containing class labels.
-        image_size: Target image size (square).
+        image_size: Target image size as an ``int`` (square) or ``(height, width)`` tuple.
         batch_size: Batch size for all dataloaders.
         num_workers: Number of data-loading workers. Defaults to ``os.cpu_count()``.
         val_split: Fraction of training data used for validation when
@@ -67,6 +74,10 @@ class ImageDataModule(pl.LightningDataModule):
             folder-mode datasets load images with OpenCV and built-in
             datasets convert PIL images to numpy for the augmentation
             pipeline.
+        image_backend: Image decoding backend (``"auto"``, ``"pil"``, or ``"opencv"``).
+            When ``"auto"``, uses ``"opencv"`` for Albumentations and ``"pil"``
+            for torchvision. If ``transform_config`` is provided and
+            ``image_backend == "auto"``, inherits ``transform_config.image_backend``.
         transform_config: Optional :class:`TransformConfig` for unified transform
             configuration. When provided along with ``backbone``, uses model-specific
             normalization from timm. Takes precedence over individual transform args.
@@ -97,7 +108,7 @@ class ImageDataModule(pl.LightningDataModule):
         image_dir: str | Path | None = None,
         image_column: str | None = None,
         label_column: str | None = None,
-        image_size: int = 224,
+        image_size: int | tuple[int, int] = 224,
         batch_size: int = 32,
         num_workers: int = min(os.cpu_count() or 4, 4),
         val_split: float = 0.1,
@@ -105,6 +116,7 @@ class ImageDataModule(pl.LightningDataModule):
         eval_transforms: Callable | None = None,
         augmentation_preset: str | None = None,
         transform_backend: str = "torchvision",
+        image_backend: str = "auto",
         transform_config: TransformConfig | None = None,
         backbone: str | nn.Module | None = None,
         pin_memory: bool = True,
@@ -122,7 +134,10 @@ class ImageDataModule(pl.LightningDataModule):
         self.image_dir = Path(image_dir) if image_dir else None
         self.image_column = image_column
         self.label_column = label_column
-        self.image_size = image_size
+
+        self.image_size, transform_config = sync_datamodule_image_size(
+            image_size, 224, transform_config, "ImageDataModule"
+        )
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.val_split = val_split
@@ -131,12 +146,35 @@ class ImageDataModule(pl.LightningDataModule):
         self.prefetch_factor = prefetch_factor
         self.balanced_sampling = balanced_sampling
 
+        if dataset_name is not None and self.train_csv is not None:
+            raise ValueError(
+                f"Cannot specify both dataset_name='{dataset_name}' and "
+                f"train_csv='{self.train_csv}' in ImageDataModule. "
+                "Choose either a built-in dataset or CSV mode."
+            )
+
+        if dataset_name is not None and dataset_name not in self.BUILTIN_DATASETS:
+            raise ValueError(
+                f"Unknown dataset_name '{dataset_name}'. "
+                f"Choose from: {', '.join(sorted(self.BUILTIN_DATASETS))}."
+            )
+
         if transform_backend not in ("torchvision", "albumentations"):
             raise ValueError(
                 f"Unknown transform_backend '{transform_backend}'. "
                 f"Choose from: torchvision, albumentations."
             )
-        self.transform_backend = transform_backend
+        self.transform_backend = (
+            transform_config.backend
+            if transform_config is not None
+            else transform_backend
+        )
+
+        image_backend = validate_image_backend(image_backend)
+        if transform_config is not None and image_backend == "auto":
+            image_backend = transform_config.image_backend
+        self.image_backend = image_backend
+
         self.transform_config = transform_config
         self.backbone = backbone
 
@@ -158,14 +196,26 @@ class ImageDataModule(pl.LightningDataModule):
             )
         elif train_transforms is not None:
             self.train_transforms = train_transforms
+            # Keep transform_backend aligned with the supplied custom pipeline
+            if is_albumentations_transform(train_transforms):
+                self.transform_backend = "albumentations"
+            elif (
+                hasattr(train_transforms, "__class__")
+                and train_transforms.__class__.__module__.startswith("torchvision")
+            ):
+                self.transform_backend = "torchvision"
         elif augmentation_preset is not None:
             self.train_transforms = get_train_transforms(
                 augmentation_preset,
-                backend=transform_backend,
-                image_size=image_size,
+                backend=self.transform_backend,
+                image_size=self.image_size,
             )
         else:
             self.train_transforms = self._default_train_transforms()
+
+        self._resolved_image_backend = resolve_image_backend(
+            self.image_backend, transform_backend=self.transform_backend
+        )
 
         if eval_transforms is not None:
             self.eval_transforms = eval_transforms
@@ -178,6 +228,7 @@ class ImageDataModule(pl.LightningDataModule):
         self.num_classes: int | None = None
         self.class_names: list[str] | None = None
         self._train_targets: list[int] | None = None
+        self._class_to_idx: dict[str, int] | None = None
 
     def _default_train_transforms(self) -> Callable:
         if self.transform_backend == "albumentations":
@@ -212,8 +263,8 @@ class ImageDataModule(pl.LightningDataModule):
             wrapper_train = _AlbumentationsBuiltinWrapper(self.train_transforms)
             wrapper_eval = _AlbumentationsBuiltinWrapper(self.eval_transforms)
         else:
-            wrapper_train = self.train_transforms
-            wrapper_eval = self.eval_transforms
+            wrapper_train = _RGBConvertWrapper(self.train_transforms)
+            wrapper_eval = _RGBConvertWrapper(self.eval_transforms)
 
         if stage in ("fit", None):
             full_train = cls(str(self.data_dir), train=True, transform=wrapper_train)
@@ -234,6 +285,18 @@ class ImageDataModule(pl.LightningDataModule):
             self._train_targets = [
                 int(full_train.targets[i]) for i in self.train_dataset.indices
             ]
+        if stage == "validate" and self.val_dataset is None:
+            full_eval = cls(str(self.data_dir), train=True, transform=wrapper_eval)
+            n_val = int(len(full_eval) * self.val_split)
+            n_train = len(full_eval) - n_val
+            _, val_subset = random_split(full_eval, [n_train, n_val])
+            self.val_dataset = val_subset
+            self.num_classes = (
+                len(full_eval.classes) if hasattr(full_eval, "classes") else 10
+            )
+            self.class_names = (
+                list(full_eval.classes) if hasattr(full_eval, "classes") else None
+            )
         if stage in ("test", None):
             self.test_dataset = cls(
                 str(self.data_dir), train=False, transform=wrapper_eval
@@ -244,9 +307,18 @@ class ImageDataModule(pl.LightningDataModule):
         val_dir = self.data_dir / "val"
         test_dir = self.data_dir / "test"
 
+        folder_kwargs: dict = {}
+        if self._resolved_image_backend == "opencv":
+            folder_kwargs["loader"] = load_image_opencv_pil
+
         if stage in ("fit", None):
+            if not train_dir.exists() or not train_dir.is_dir():
+                raise FileNotFoundError(
+                    f"Training directory not found: '{train_dir}'. "
+                    f"Expected ImageFolder layout under '{self.data_dir}'."
+                )
             full_train = datasets.ImageFolder(
-                str(train_dir), transform=self.train_transforms
+                str(train_dir), transform=self.train_transforms, **folder_kwargs
             )
             self.train_dataset = full_train
             self.num_classes = len(full_train.classes)
@@ -256,13 +328,13 @@ class ImageDataModule(pl.LightningDataModule):
 
             if val_dir.exists():
                 self.val_dataset = datasets.ImageFolder(
-                    str(val_dir), transform=self.eval_transforms
+                    str(val_dir), transform=self.eval_transforms, **folder_kwargs
                 )
             else:
                 # Separate instance with eval transforms so the validation
                 # split is not augmented.
                 full_eval = datasets.ImageFolder(
-                    str(train_dir), transform=self.eval_transforms
+                    str(train_dir), transform=self.eval_transforms, **folder_kwargs
                 )
                 n_val = int(len(full_train) * self.val_split)
                 n_train = len(full_train) - n_val
@@ -275,9 +347,31 @@ class ImageDataModule(pl.LightningDataModule):
                 self._train_targets = [
                     all_targets[i] for i in self.train_dataset.indices
                 ]
+        if stage == "validate" and self.val_dataset is None:
+            if val_dir.exists():
+                self.val_dataset = datasets.ImageFolder(
+                    str(val_dir), transform=self.eval_transforms, **folder_kwargs
+                )
+                self.num_classes = len(self.val_dataset.classes)
+                self.class_names = list(self.val_dataset.classes)
+            else:
+                if not train_dir.exists() or not train_dir.is_dir():
+                    raise FileNotFoundError(
+                        f"Neither validation directory '{val_dir}' nor training "
+                        f"directory '{train_dir}' was found under '{self.data_dir}'."
+                    )
+                full_eval = datasets.ImageFolder(
+                    str(train_dir), transform=self.eval_transforms, **folder_kwargs
+                )
+                n_val = int(len(full_eval) * self.val_split)
+                n_train = len(full_eval) - n_val
+                _, val_subset = random_split(full_eval, [n_train, n_val])
+                self.val_dataset = val_subset
+                self.num_classes = len(full_eval.classes)
+                self.class_names = list(full_eval.classes)
         if stage in ("test", None) and test_dir.exists():
             self.test_dataset = datasets.ImageFolder(
-                str(test_dir), transform=self.eval_transforms
+                str(test_dir), transform=self.eval_transforms, **folder_kwargs
             )
 
     def _setup_folder_cv2(self, stage: str | None) -> None:
@@ -288,7 +382,11 @@ class ImageDataModule(pl.LightningDataModule):
         test_dir = self.data_dir / "test"
 
         if stage in ("fit", None):
-            full_train = ImageFolderCV2(str(train_dir), transform=self.train_transforms)
+            full_train = ImageFolderCV2(
+                str(train_dir),
+                transform=self.train_transforms,
+                image_backend=self._resolved_image_backend,
+            )
             self.train_dataset = full_train
             self.num_classes = len(full_train.classes)
             self.class_names = list(full_train.classes)
@@ -297,13 +395,17 @@ class ImageDataModule(pl.LightningDataModule):
 
             if val_dir.exists():
                 self.val_dataset = ImageFolderCV2(
-                    str(val_dir), transform=self.eval_transforms
+                    str(val_dir),
+                    transform=self.eval_transforms,
+                    image_backend=self._resolved_image_backend,
                 )
             else:
                 # Separate instance with eval transforms so the validation
                 # split is not augmented.
                 full_eval = ImageFolderCV2(
-                    str(train_dir), transform=self.eval_transforms
+                    str(train_dir),
+                    transform=self.eval_transforms,
+                    image_backend=self._resolved_image_backend,
                 )
                 n_val = int(len(full_train) * self.val_split)
                 n_train = len(full_train) - n_val
@@ -316,10 +418,55 @@ class ImageDataModule(pl.LightningDataModule):
                 self._train_targets = [
                     all_targets[i] for i in self.train_dataset.indices
                 ]
+        if stage == "validate" and self.val_dataset is None:
+            if val_dir.exists():
+                self.val_dataset = ImageFolderCV2(
+                    str(val_dir),
+                    transform=self.eval_transforms,
+                    image_backend=self._resolved_image_backend,
+                )
+                self.num_classes = len(self.val_dataset.classes)
+                self.class_names = list(self.val_dataset.classes)
+            else:
+                full_eval = ImageFolderCV2(
+                    str(train_dir),
+                    transform=self.eval_transforms,
+                    image_backend=self._resolved_image_backend,
+                )
+                n_val = int(len(full_eval) * self.val_split)
+                n_train = len(full_eval) - n_val
+                _, val_subset = random_split(full_eval, [n_train, n_val])
+                self.val_dataset = val_subset
+                self.num_classes = len(full_eval.classes)
+                self.class_names = list(full_eval.classes)
         if stage in ("test", None) and test_dir.exists():
             self.test_dataset = ImageFolderCV2(
-                str(test_dir), transform=self.eval_transforms
+                str(test_dir),
+                transform=self.eval_transforms,
+                image_backend=self._resolved_image_backend,
             )
+
+    def _resolve_csv_class_to_idx(
+        self, img_dir: Path, use_albu: bool
+    ) -> dict[str, int] | None:
+        from autotimm.data.dataset import CSVImageDataset
+
+        if self._class_to_idx is not None:
+            return self._class_to_idx
+        if self.train_csv is not None and self.train_csv.exists():
+            ref = CSVImageDataset(
+                csv_path=self.train_csv,
+                image_dir=img_dir,
+                image_column=self.image_column,
+                label_column=self.label_column,
+                transform=None,
+                use_albumentations=use_albu,
+                image_backend=self._resolved_image_backend,
+            )
+            self._class_to_idx = ref.class_to_idx
+            self.num_classes = ref.num_classes
+            self.class_names = list(ref.classes)
+        return self._class_to_idx
 
     def _setup_csv(self, stage: str | None) -> None:
         from autotimm.data.dataset import CSVImageDataset
@@ -336,8 +483,10 @@ class ImageDataModule(pl.LightningDataModule):
                 label_column=self.label_column,
                 transform=self.train_transforms,
                 use_albumentations=use_albu,
+                image_backend=self._resolved_image_backend,
             )
             self.train_dataset = full_train
+            self._class_to_idx = full_train.class_to_idx
             self.num_classes = full_train.num_classes
             self.class_names = list(full_train.classes)
             all_targets = [s[1] for s in full_train.samples]
@@ -351,6 +500,8 @@ class ImageDataModule(pl.LightningDataModule):
                     label_column=self.label_column,
                     transform=self.eval_transforms,
                     use_albumentations=use_albu,
+                    class_to_idx=self._class_to_idx,
+                    image_backend=self._resolved_image_backend,
                 )
             else:
                 # Separate instance with eval transforms so the validation
@@ -362,6 +513,8 @@ class ImageDataModule(pl.LightningDataModule):
                     label_column=self.label_column,
                     transform=self.eval_transforms,
                     use_albumentations=use_albu,
+                    class_to_idx=self._class_to_idx,
+                    image_backend=self._resolved_image_backend,
                 )
                 n_val = int(len(full_train) * self.val_split)
                 n_train = len(full_train) - n_val
@@ -375,7 +528,37 @@ class ImageDataModule(pl.LightningDataModule):
                     all_targets[i] for i in self.train_dataset.indices
                 ]
 
+        if stage == "validate" and self.val_dataset is None:
+            class_to_idx = self._resolve_csv_class_to_idx(img_dir, use_albu)
+            if self.val_csv is not None:
+                self.val_dataset = CSVImageDataset(
+                    csv_path=self.val_csv,
+                    image_dir=img_dir,
+                    image_column=self.image_column,
+                    label_column=self.label_column,
+                    transform=self.eval_transforms,
+                    use_albumentations=use_albu,
+                    class_to_idx=class_to_idx,
+                    image_backend=self._resolved_image_backend,
+                )
+            else:
+                full_eval = CSVImageDataset(
+                    csv_path=self.train_csv,
+                    image_dir=img_dir,
+                    image_column=self.image_column,
+                    label_column=self.label_column,
+                    transform=self.eval_transforms,
+                    use_albumentations=use_albu,
+                    class_to_idx=class_to_idx,
+                    image_backend=self._resolved_image_backend,
+                )
+                n_val = int(len(full_eval) * self.val_split)
+                n_train = len(full_eval) - n_val
+                _, val_subset = random_split(full_eval, [n_train, n_val])
+                self.val_dataset = val_subset
+
         if stage in ("test", None) and self.test_csv is not None:
+            class_to_idx = self._resolve_csv_class_to_idx(img_dir, use_albu)
             self.test_dataset = CSVImageDataset(
                 csv_path=self.test_csv,
                 image_dir=img_dir,
@@ -383,7 +566,12 @@ class ImageDataModule(pl.LightningDataModule):
                 label_column=self.label_column,
                 transform=self.eval_transforms,
                 use_albumentations=use_albu,
+                class_to_idx=class_to_idx,
+                image_backend=self._resolved_image_backend,
             )
+            if self.num_classes is None:
+                self.num_classes = self.test_dataset.num_classes
+                self.class_names = list(self.test_dataset.classes)
 
     def _make_sampler(self) -> WeightedRandomSampler | None:
         if not self.balanced_sampling or self._train_targets is None:
@@ -435,6 +623,23 @@ class ImageDataModule(pl.LightningDataModule):
             shuffle=False,
             **self._loader_kwargs(),
         )
+
+
+class _RGBConvertWrapper:
+    """Converts non-RGB (e.g. grayscale) PIL images to RGB before transforms.
+
+    Built-in torchvision datasets such as MNIST and FashionMNIST yield
+    single-channel (mode ``"L"``) PIL images, which fail under 3-channel
+    normalization unless converted to RGB first.
+    """
+
+    def __init__(self, transform: Callable):
+        self.transform = transform
+
+    def __call__(self, image):
+        if hasattr(image, "mode") and image.mode != "RGB":
+            image = image.convert("RGB")
+        return self.transform(image)
 
 
 class _AlbumentationsBuiltinWrapper:

@@ -1,121 +1,111 @@
 ---
-description: Runnable AutoTimm examples for explaining HuggingFace Hub vision model predictions with GradCAM, Integrated Gradients, and attention.
+description: Runnable AutoTimm examples for explaining HuggingFace Hub vision model predictions with context-managed GradCAM, ViT AttentionRollout/Flow, and Integrated Gradients.
 ---
 
 # Model Interpretation with HuggingFace Hub Models
 
-Comprehensive guide to interpreting and explaining predictions from HuggingFace Hub models.
+**Script:** [`examples/huggingface/hf_interpretation.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/huggingface/hf_interpretation.py)
 
-## Overview
+Explain predictions from HuggingFace Hub CNNs and Vision Transformers using context-managed `GradCAM`, `GradCAMPlusPlus`, `AttentionRollout`, `AttentionFlow`, `IntegratedGradients`, `ExplanationMetrics`, and `InteractiveVisualizer`.
 
-This example demonstrates various interpretation techniques for understanding what HuggingFace Hub models learn and how they make decisions. Includes GradCAM, attention visualization, integrated gradients, and quantitative evaluation metrics.
+## Context-Managed GradCAM & GradCAM++
 
-## What This Example Covers
-
-- **GradCAM visualization** - Highlighting important regions for CNNs
-- **Attention visualization** - Understanding ViT self-attention patterns
-- **Integrated Gradients** - Pixel-level attribution
-- **Quantitative metrics** - Insertion, deletion, sensitivity
-- **Architecture comparison** - Interpretation across model families
-- **Interactive visualizations** - Plotly-based exploration tools
-
-## Key Features
-
-### Supported Interpretation Methods
-
-1. **GradCAM** - Best for CNNs (ResNet, EfficientNet, ConvNeXt)
-2. **GradCAM++** - Enhanced version with better localization
-3. **Attention Visualization** - For Vision Transformers
-4. **Integrated Gradients** - Attribution method for any architecture
-5. **Interactive Viz** - Plotly-based interactive heatmaps
-
-### Supported Architectures
-
-- **ResNet/ResNeXt** - Excellent GradCAM support
-- **EfficientNet** - Works with all gradient-based methods
-- **ConvNeXt** - Modern CNN with clear feature hierarchies
-- **Vision Transformers** - Native attention visualization
-- **DeiT** - Enhanced ViT with distillation tokens
-
-## Example Code
-
-### Quick Start
+Always open explainers in a `with` block so forward and backward hooks are cleaned up automatically. Both `"hf-hub:timm/..."` and shorthand `"timm/..."` names work identically:
 
 ```python
-import autotimm as at  # recommended alias
-from autotimm import ImageClassifier
-from autotimm.interpretation import GradCAM, quick_explain
 from PIL import Image
 
-# Load model from HuggingFace Hub
-model = ImageClassifier(
-    backbone="hf-hub:timm/resnet18.a1_in1k",
-    num_classes=10,
-)
+from autotimm import ImageClassifier
+from autotimm.interpretation import GradCAM, GradCAMPlusPlus
+from autotimm.interpretation.visualization.heatmap import save_heatmap
 
-# Load image
 image = Image.open("example.jpg")
 
-# One-line explanation
-result = quick_explain(model, image, save_path="explanation.png")
+# ResNet (target layer: backbone.layer4)
+resnet = ImageClassifier(backbone="hf-hub:timm/resnet18.a1_in1k", num_classes=10, compile_model="auto").eval()
+with GradCAM(resnet, target_layer="backbone.layer4") as cam:
+    heatmap = cam(image, target_class=0)
+save_heatmap(image, heatmap, save_path="hf_resnet_gradcam.png", show_original=True)
+
+# ConvNeXt via shorthand "timm/..." (target layer: backbone.stages.3)
+convnext = ImageClassifier(backbone="timm/convnext_tiny.fb_in1k", num_classes=10, compile_model="auto").eval()
+with (
+    GradCAM(convnext, target_layer="backbone.stages.3") as cam,
+    GradCAMPlusPlus(convnext, target_layer="backbone.stages.3") as cam_pp,
+):
+    cam_map = cam(image, target_class=0)
+    campp_map = cam_pp(image, target_class=0)
 ```
 
-### GradCAM with Different Architectures
+---
+
+## Attention Visualization for HF Hub Vision Transformers
+
+Use `AttentionRollout` and `AttentionFlow` context managers — they automatically disable `timm`'s `fused_attn` while capturing attention weights and restore it on exit:
 
 ```python
-from autotimm.interpretation import GradCAM
+from autotimm import ImageClassifier
+from autotimm.interpretation import AttentionFlow, AttentionRollout
+from autotimm.interpretation.visualization.heatmap import save_heatmap
 
-# ResNet
-model = ImageClassifier(backbone="hf-hub:timm/resnet50.a1_in1k", num_classes=10)
-explainer = GradCAM(model, target_layer="backbone.layer4")
-heatmap = explainer(image, target_class=0)
-
-# ConvNeXt
-model = ImageClassifier(backbone="hf-hub:timm/convnext_tiny.fb_in1k", num_classes=10)
-explainer = GradCAM(model, target_layer="backbone.stages.3")
-heatmap = explainer(image, target_class=0)
-
-# EfficientNet
-model = ImageClassifier(backbone="hf-hub:timm/efficientnet_b0.ra_in1k", num_classes=10)
-explainer = GradCAM(model, target_layer="backbone.conv_head")
-heatmap = explainer(image, target_class=0)
-```
-
-### Attention Visualization for ViTs
-
-```python
-from autotimm.interpretation import AttentionVisualizer
-
-# Load Vision Transformer
-model = ImageClassifier(
+vit = ImageClassifier(
     backbone="hf-hub:timm/vit_tiny_patch16_224.augreg_in21k_ft_in1k",
     num_classes=10,
-)
+    compile_model="auto",
+).eval()
 
-# Visualize attention
-visualizer = AttentionVisualizer(model)
-attention_maps = visualizer.get_attention_maps(image)
-rollout = visualizer.attention_rollout(image)
+with AttentionRollout(vit, head_fusion="mean", discard_ratio=0.9) as rollout:
+    rollout_map = rollout(image)
+    save_heatmap(image, rollout_map, save_path="hf_vit_rollout.png", show_original=True)
+
+with AttentionFlow(vit) as flow:
+    flow_map = flow(image, from_patch=50, layer_idx=-1)
+    save_heatmap(image, flow_map, save_path="hf_vit_flow.png", show_original=True)
 ```
 
-### Quantitative Evaluation
+---
+
+## Integrated Gradients, Quantitative Metrics & Interactive Plotly
 
 ```python
-from autotimm.interpretation.metrics import ExplanationMetrics
+from autotimm.interpretation import (
+    ExplanationMetrics,
+    GradCAM,
+    IntegratedGradients,
+    InteractiveVisualizer,
+)
 
-metrics = ExplanationMetrics(model)
+# Pixel-level attribution with Integrated Gradients
+with IntegratedGradients(resnet, baseline="black", steps=30) as ig:
+    ig_map = ig(image, target_class=0)
 
-# Insertion/Deletion metrics
-insertion_score = metrics.insertion(image, heatmap, target_class=0)
-deletion_score = metrics.deletion(image, heatmap, target_class=0)
+# Quantitative faithfulness & stability evaluation
+with GradCAM(resnet, target_layer="backbone.layer4") as cam:
+    metrics = ExplanationMetrics(resnet, cam)
+    insertion = metrics.insertion(image, target_class=0, steps=10)
+    deletion = metrics.deletion(image, target_class=0, steps=10)
+    sensitivity = metrics.sensitivity_n(image, target_class=0, n_samples=5)
 
-# Sensitivity
-sensitivity = metrics.sensitivity(image, heatmap, target_class=0)
+    print(f"Insertion AUC: {insertion['auc']:.4f} (higher is better)")
+    print(f"Deletion AUC:  {deletion['auc']:.4f} (lower is better)")
+    print(f"Sensitivity-n: {sensitivity['sensitivity']:.4f} (lower is more stable)")
 
-print(f"Insertion AUC: {insertion_score:.4f} (higher is better)")
-print(f"Deletion AUC: {deletion_score:.4f} (lower is better)")
-print(f"Sensitivity: {sensitivity:.4f} (higher is better)")
+    # Interactive Plotly HTML overlay (requires pip install plotly)
+    viz = InteractiveVisualizer(resnet)
+    viz.visualize_explanation(image, cam, target_class=0, save_path="hf_interactive.html")
 ```
+
+---
+
+## Target Layers by Architecture
+
+| Architecture | Recommended Method | Typical Target Layer |
+|--------------|--------------------|----------------------|
+| ResNet / ResNeXt | `GradCAM`, `GradCAMPlusPlus` | `backbone.layer4` |
+| ConvNeXt | `GradCAM`, `GradCAMPlusPlus` | `backbone.stages.3` |
+| EfficientNet | `GradCAM`, `GradCAMPlusPlus` | `backbone.conv_head` |
+| ViT / DeiT | `AttentionRollout`, `AttentionFlow` | Automatic (all attention blocks) |
+| Any architecture | `IntegratedGradients` | Input pixel space |
 
 ## Run the Example
 
@@ -123,53 +113,8 @@ print(f"Sensitivity: {sensitivity:.4f} (higher is better)")
 python examples/huggingface/hf_interpretation.py
 ```
 
-## Output
-
-The example generates:
-
-- **Heatmap visualizations** for different architectures
-- **Attention maps** for Vision Transformers
-- **Comparison plots** across interpretation methods
-- **Quantitative metrics** for explanation quality
-- **Interactive HTML** files for exploration
-
-## Use Cases
-
-- **Model debugging** - Identify what the model is looking at
-- **Error analysis** - Understand misclassifications
-- **Trust building** - Explain predictions to stakeholders
-- **Architecture comparison** - Compare interpretability across models
-- **Feature analysis** - Discover learned features
-
-## Best Practices
-
-1. **Choose the right method**:
-   - CNNs → GradCAM or GradCAM++
-   - ViTs → Attention visualization
-   - Any model → Integrated Gradients
-
-2. **Target layer selection**:
-   - Use later layers for better localization
-   - ResNet: `layer4`, ConvNeXt: `stages.3`, EfficientNet: `conv_head`
-
-3. **Quantitative evaluation**:
-   - Don't rely on visual inspection alone
-   - Use insertion/deletion metrics
-   - Compare multiple methods
-
-4. **Interactive visualization**:
-   - Use Plotly for exploration
-   - Adjust opacity and colormap
-   - Zoom into important regions
-
 ## Related Examples
 
-- [HuggingFace Hub Models](huggingface-hub.md) - Loading HF Hub models
-- [Transfer Learning](hf_transfer_learning.md) - Fine-tuning strategies
-- [Custom Data](../utilities/hf_custom_data.md) - Working with custom datasets
-
-## See Also
-
-- [Interpretation Guide](../../user-guide/interpretation/methods.md)
-- [Interpretation Metrics](../../user-guide/interpretation/metrics.md)
-- [Interactive Visualizations](../../user-guide/interpretation/interactive-visualizations.md)
+- [Model Interpretation Toolkit](../utilities/interpretation.md)
+- [HuggingFace Hub Models](huggingface-hub.md)
+- [Transfer Learning](hf_transfer_learning.md)

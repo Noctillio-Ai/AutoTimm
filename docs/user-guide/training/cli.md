@@ -4,18 +4,17 @@ description: Train, validate, test, and predict AutoTimm computer vision models 
 
 # Command-Line Interface (CLI)
 
-AutoTimm provides a YAML-config-driven command-line interface built on [LightningCLI](https://lightning.ai/docs/pytorch/stable/cli/lightning_cli.html). Train, validate, test, and run predictions without writing Python scripts.
+AutoTimm provides a unified command-line interface built on [LightningCLI](https://lightning.ai/docs/pytorch/stable/cli/lightning_cli.html) with integrated export and interpretation subcommands. Train, validate, test, predict, export to ONNX/TorchScript, and interpret models directly from `autotimm`.
 
 ## CLI Workflow
 
 ```mermaid
 graph LR
-    A[<b>YAML Config</b><br/>model, data,<br/>trainer] --> B[<b>autotimm</b><br/>CLI]
+    A[<b>YAML Config / Checkpoint</b>] --> B[<b>autotimm</b><br/>CLI]
     B --> C{Subcommand}
-    C --> D[fit]
-    C --> E[validate]
-    C --> F[test]
-    C --> G[predict]
+    C --> D[fit / validate / test / predict]
+    C --> E[export-onnx / export-jit]
+    C --> F[interpret]
 
     style A fill:#1565C0,stroke:#0D47A1
     style B fill:#1976D2,stroke:#1565C0
@@ -23,7 +22,6 @@ graph LR
     style D fill:#4CAF50,stroke:#388E3C
     style E fill:#4CAF50,stroke:#388E3C
     style F fill:#4CAF50,stroke:#388E3C
-    style G fill:#4CAF50,stroke:#388E3C
 ```
 
 ## Installation
@@ -92,6 +90,9 @@ autotimm fit --config config.yaml \
 | `validate` | Run one validation epoch |
 | `test` | Run one test epoch |
 | `predict` | Run inference |
+| `export-onnx` | Export a checkpoint to ONNX (`.onnx`) with embedded metadata |
+| `export-jit` | Export a checkpoint to TorchScript (`.pt`) with embedded metadata |
+| `interpret` | Run interpretation methods (classification, detection, segmentation) |
 
 ### Training
 
@@ -111,6 +112,37 @@ autotimm test --config config.yaml --ckpt_path path/to/checkpoint.ckpt
 ```bash
 autotimm predict --config config.yaml --ckpt_path path/to/checkpoint.ckpt
 ```
+
+### Export to ONNX & TorchScript
+
+```bash
+# Export to ONNX (explicit --input-size overrides hparams/defaults)
+autotimm export-onnx \
+    --checkpoint logs/run_1/checkpoints/best.ckpt \
+    --output model.onnx \
+    --task-class ImageClassifier \
+    --input-size 224
+
+# Export to TorchScript
+autotimm export-jit \
+    --checkpoint logs/run_1/checkpoints/best.ckpt \
+    --output model.pt \
+    --task-class ImageClassifier \
+    --input-size 224
+```
+
+### Model Interpretation
+
+```bash
+autotimm interpret \
+    --checkpoint logs/run_1/checkpoints/best.ckpt \
+    --image test_image.jpg \
+    --methods gradcam,gradcampp,integrated_gradients \
+    --output-dir ./interpretations \
+    --task-class ImageClassifier
+```
+
+`autotimm interpret` supports classification (`ImageClassifier`), detection (`ObjectDetector`, `YOLOXDetector`, `InstanceSegmentor` via `gradcam`/`gradcampp`), and semantic segmentation (`SemanticSegmentor` via `gradcam`/`gradcampp`). Outputs JSON to stdout with heatmap file paths and predicted class.
 
 ## Getting Help
 
@@ -177,13 +209,13 @@ data:
 
 ### Trainer Section
 
-All `AutoTrainer` parameters are available:
+All `AutoTrainer` parameters are available, including integer device lists such as `devices: [0, 1]`:
 
 ```yaml
 trainer:
   max_epochs: 10
   accelerator: auto
-  devices: auto
+  devices: [0, 1]         # or "auto", 1, 2, etc.
   precision: 32
   seed: 42
   deterministic: true
@@ -307,28 +339,24 @@ LightningCLI supports multiple `--config` flags for composing configs:
 autotimm fit --config base.yaml --config overrides.yaml
 ```
 
-## Standalone CLI Modules
+## Standalone Module Invocation
 
-Beyond the `autotimm` training CLI, AutoTimm provides standalone CLI modules for common workflows:
-
-### Export to TorchScript
-
-Export a trained checkpoint to TorchScript (JIT) format for production deployment or model visualization:
+The `export-onnx`, `export-jit`, and `interpret` subcommands of `autotimm` can also be invoked directly as Python modules with identical flags:
 
 ```bash
+# Equivalent to: autotimm export-onnx ...
+python -m autotimm.export.export_onnx \
+    --checkpoint logs/run_1/checkpoints/best.ckpt \
+    --output model.onnx \
+    --task-class ImageClassifier
+
+# Equivalent to: autotimm export-jit ...
 python -m autotimm.export.export_jit \
     --checkpoint logs/run_1/checkpoints/best.ckpt \
     --output model.pt \
     --task-class ImageClassifier
-```
 
-The exported `.pt` file can be loaded with `autotimm.load_torchscript()` across all supported PyTorch versions (or `torch.jit.load()` on PyTorch < 2.16). Input size is auto-detected from model hparams when available.
-
-### Run Model Interpretation
-
-Run interpretation methods on a trained checkpoint and save heatmap overlays:
-
-```bash
+# Equivalent to: autotimm interpret ...
 python -m autotimm.cli.interpret_cli \
     --checkpoint logs/run_1/checkpoints/best.ckpt \
     --image test_image.jpg \
@@ -337,7 +365,7 @@ python -m autotimm.cli.interpret_cli \
     --task-class ImageClassifier
 ```
 
-Outputs JSON to stdout with heatmap file paths and predicted class. Attention methods are automatically skipped for non-ViT models.
+The exported `.pt` file can be loaded with `autotimm.load_torchscript()` across all supported PyTorch versions (or `torch.jit.load()` on PyTorch < 2.16), and embedded metadata can be read from both `.onnx` and `.pt` exports with `autotimm.load_export_metadata()`. Input size is resolved in order: explicit `--input-size` > model hparams > `224`.
 
 See [CLI API Reference](../../api/cli.md) for full argument details.
 

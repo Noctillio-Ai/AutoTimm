@@ -13,6 +13,12 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
+from autotimm.data._image_io import (
+    load_image,
+    resolve_image_backend,
+    validate_image_backend,
+)
+
 try:
     from pycocotools import mask as mask_utils
 
@@ -20,6 +26,81 @@ try:
 except ImportError:
     HAS_PYCOCOTOOLS = False
     mask_utils = None
+
+
+def _apply_instance_transforms(
+    transform: Any,
+    image: np.ndarray,
+    boxes: np.ndarray,
+    labels: np.ndarray,
+    masks: np.ndarray,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Apply transforms while keeping instance masks synchronized with bboxes.
+
+    Albumentations filters out-of-bounds/low-visibility bboxes and their
+    associated ``label_fields`` but does NOT drop entries from ``masks``.
+    Passing instance indices ``[0, 1, ..., N - 1]`` through ``labels`` lets us
+    map surviving bboxes back to both their original class labels and matching
+    masks, working with any Albumentations ``Compose`` using
+    ``label_fields=["labels"]``.
+    """
+    mask_list = [masks[i] for i in range(len(masks))]
+    num_instances = len(boxes)
+
+    if num_instances > 0:
+        transformed = transform(
+            image=image,
+            masks=mask_list,
+            bboxes=boxes.tolist(),
+            labels=list(range(num_instances)),
+        )
+        image_out = transformed["image"]
+        bboxes_out = transformed["bboxes"]
+        indices_out = [int(round(i)) for i in transformed["labels"]]
+        masks_out = transformed["masks"]
+
+        surviving_labels = [int(labels[i]) for i in indices_out]
+        if len(masks_out) == num_instances:
+            surviving_masks = [masks_out[i] for i in indices_out]
+        elif len(masks_out) == len(bboxes_out):
+            surviving_masks = list(masks_out)
+        else:
+            surviving_masks = [
+                masks_out[i] for i in indices_out if 0 <= i < len(masks_out)
+            ]
+    else:
+        transformed = transform(
+            image=image,
+            masks=[],
+            bboxes=[],
+            labels=[],
+        )
+        image_out = transformed["image"]
+        bboxes_out = []
+        surviving_labels = []
+        surviving_masks = []
+
+    if isinstance(image_out, torch.Tensor):
+        out_h, out_w = image_out.shape[1], image_out.shape[2]
+    else:
+        out_h, out_w = image_out.shape[0], image_out.shape[1]
+
+    if len(bboxes_out) > 0:
+        boxes_t = torch.tensor(bboxes_out, dtype=torch.float32).reshape(-1, 4)
+        labels_t = torch.tensor(surviving_labels, dtype=torch.long)
+        if len(surviving_masks) > 0:
+            if isinstance(surviving_masks[0], torch.Tensor):
+                masks_t = torch.stack(surviving_masks, dim=0).float()
+            else:
+                masks_t = torch.from_numpy(np.stack(surviving_masks, axis=0)).float()
+        else:
+            masks_t = torch.zeros((0, out_h, out_w), dtype=torch.float32)
+    else:
+        boxes_t = torch.zeros((0, 4), dtype=torch.float32)
+        labels_t = torch.zeros((0,), dtype=torch.long)
+        masks_t = torch.zeros((0, out_h, out_w), dtype=torch.float32)
+
+    return image_out, boxes_t, labels_t, masks_t
 
 
 class COCOInstanceDataset(Dataset):
@@ -42,6 +123,7 @@ class COCOInstanceDataset(Dataset):
         transforms: Any = None,
         min_keypoints: int = 0,
         min_area: float = 0.0,
+        image_backend: str = "auto",
     ):
         if not HAS_PYCOCOTOOLS:
             raise ImportError(
@@ -55,6 +137,10 @@ class COCOInstanceDataset(Dataset):
         self.transforms = transforms
         self.min_keypoints = min_keypoints
         self.min_area = min_area
+        self.image_backend = validate_image_backend(image_backend)
+        self._resolved_image_backend = resolve_image_backend(
+            self.image_backend, transform_backend="albumentations"
+        )
 
         # Load COCO annotations
         ann_file = self.data_dir / "annotations" / f"instances_{split}2017.json"
@@ -145,10 +231,9 @@ class COCOInstanceDataset(Dataset):
             # Try without year suffix
             img_path = self.data_dir / self.split / img_info["file_name"]
 
-        image = cv2.imread(str(img_path))
-        if image is None:
-            raise RuntimeError(f"Failed to load image: {img_path}")
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        image = load_image(
+            img_path, backend=self._resolved_image_backend, as_numpy=True
+        )
         height, width = image.shape[:2]
 
         # Get annotations for this image
@@ -160,28 +245,48 @@ class COCOInstanceDataset(Dataset):
         masks = []
 
         for ann in anns:
-            # Skip if no segmentation
-            if "segmentation" not in ann:
-                continue
-
-            # Skip if too small
-            if ann.get("area", 0) < self.min_area:
-                continue
-
-            # Skip if not enough keypoints
-            if ann.get("num_keypoints", 0) < self.min_keypoints:
+            # Skip if no segmentation (handles missing key, None, empty list/dict)
+            if not ann.get("segmentation"):
                 continue
 
             # Skip if iscrowd
             if ann.get("iscrowd", 0):
                 continue
 
-            # Get bbox in xyxy format
-            x, y, w, h = ann["bbox"]
-            boxes.append([x, y, x + w, y + h])
+            # Skip if not enough keypoints
+            if ann.get("num_keypoints", 0) < self.min_keypoints:
+                continue
+
+            # Validate category
+            cat_id = ann["category_id"]
+            if cat_id not in self.cat_id_to_label:
+                continue
+
+            # Validate bbox and area (fall back to w * h when area is missing)
+            bbox = ann.get("bbox")
+            if not bbox or len(bbox) != 4:
+                continue
+            x, y, w, h = bbox
+            if w <= 0 or h <= 0:
+                continue
+
+            area = ann.get("area")
+            if area is None:
+                area = w * h
+            if area < self.min_area:
+                continue
+
+            # Clip bbox to image bounds and verify non-degenerate after clipping
+            x1 = max(0.0, min(float(x), float(width)))
+            y1 = max(0.0, min(float(y), float(height)))
+            x2 = max(0.0, min(float(x + w), float(width)))
+            y2 = max(0.0, min(float(y + h), float(height)))
+            if x2 <= x1 or y2 <= y1:
+                continue
+
+            boxes.append([x1, y1, x2, y2])
 
             # Get label (convert to contiguous)
-            cat_id = ann["category_id"]
             label = self.cat_id_to_label[cat_id]
             labels.append(label)
 
@@ -191,51 +296,29 @@ class COCOInstanceDataset(Dataset):
 
         # Convert to arrays
         if len(boxes) == 0:
-            # No valid annotations - create dummy data
-            boxes = np.zeros((0, 4), dtype=np.float32)
-            labels = np.zeros((0,), dtype=np.int64)
-            masks = np.zeros((0, height, width), dtype=np.uint8)
+            # No valid annotations - create empty arrays with proper shapes
+            boxes_arr = np.zeros((0, 4), dtype=np.float32)
+            labels_arr = np.zeros((0,), dtype=np.int64)
+            masks_arr = np.zeros((0, height, width), dtype=np.uint8)
         else:
-            boxes = np.array(boxes, dtype=np.float32)
-            labels = np.array(labels, dtype=np.int64)
-            masks = np.stack(masks, axis=0).astype(np.uint8)
+            boxes_arr = np.array(boxes, dtype=np.float32)
+            labels_arr = np.array(labels, dtype=np.int64)
+            masks_arr = np.stack(masks, axis=0).astype(np.uint8)
 
         # Store original size
         orig_size = torch.tensor([height, width], dtype=torch.long)
 
         # Apply transforms
         if self.transforms:
-            # Albumentations expects masks as list for instance segmentation
-            mask_list = [masks[i] for i in range(len(masks))]
-
-            transformed = self.transforms(
-                image=image,
-                masks=mask_list,
-                bboxes=boxes,
-                labels=labels,
+            image, boxes, labels, masks = _apply_instance_transforms(
+                self.transforms, image, boxes_arr, labels_arr, masks_arr
             )
-
-            image = transformed["image"]
-            boxes = transformed["bboxes"]
-            labels = transformed["labels"]
-            masks = transformed["masks"]
-
-            # Convert back to array
-            if len(masks) > 0:
-                masks = np.stack(masks, axis=0)
-            else:
-                masks = np.zeros((0, image.shape[1], image.shape[2]), dtype=np.uint8)
-
-            # Convert to tensors
-            boxes = torch.tensor(boxes, dtype=torch.float32)
-            labels = torch.tensor(labels, dtype=torch.long)
-            masks = torch.from_numpy(masks).float()
         else:
             # Convert to tensors manually
             image = torch.from_numpy(image).permute(2, 0, 1).float() / 255.0
-            boxes = torch.from_numpy(boxes).float()
-            labels = torch.from_numpy(labels).long()
-            masks = torch.from_numpy(masks).float()
+            boxes = torch.from_numpy(boxes_arr).float()
+            labels = torch.from_numpy(labels_arr).long()
+            masks = torch.from_numpy(masks_arr).float()
 
         return {
             "image": image,
@@ -279,10 +362,19 @@ class CSVInstanceDataset(Dataset):
         label_column: str = "label",
         mask_column: str = "mask_path",
         transform: Any = None,
+        class_to_idx: dict[str, int] | None = None,
+        image_backend: str = "auto",
     ):
         self.csv_path = Path(csv_path)
         self.image_dir = Path(image_dir)
         self.transform = transform
+        self.image_backend = validate_image_backend(image_backend)
+        self._resolved_image_backend = resolve_image_backend(
+            self.image_backend, transform_backend="albumentations"
+        )
+
+        if not self.csv_path.exists():
+            raise FileNotFoundError(f"CSV file not found: {self.csv_path}")
 
         if bbox_columns is None:
             bbox_columns = ["x_min", "y_min", "x_max", "y_max"]
@@ -307,6 +399,10 @@ class CSVInstanceDataset(Dataset):
                 x2 = float(row[bbox_columns[2]])
                 y2 = float(row[bbox_columns[3]])
 
+                # Skip degenerate bounding boxes
+                if x2 <= x1 or y2 <= y1:
+                    continue
+
                 image_anns[img_path].append(
                     {
                         "bbox": [x1, y1, x2, y2],
@@ -318,15 +414,37 @@ class CSVInstanceDataset(Dataset):
         if not image_anns:
             raise ValueError(f"No images with annotations found in {self.csv_path}.")
 
-        # Build class mapping
-        all_labels = sorted(
-            {ann["label"] for anns in image_anns.values() for ann in anns}
-        )
-        self.class_names: list[str] = all_labels
-        self._class_to_idx: dict[str, int] = {
-            name: idx for idx, name in enumerate(all_labels)
-        }
-        self.num_classes: int = len(all_labels)
+        # Build or validate class mapping
+        if class_to_idx is not None:
+            self._class_to_idx: dict[str, int] = dict(class_to_idx)
+            self.class_names: list[str] = [
+                name
+                for name, _ in sorted(
+                    self._class_to_idx.items(), key=lambda item: item[1]
+                )
+            ]
+            unknown_labels = sorted(
+                {
+                    ann["label"]
+                    for anns in image_anns.values()
+                    for ann in anns
+                    if ann["label"] not in self._class_to_idx
+                }
+            )
+            if unknown_labels:
+                raise ValueError(
+                    f"CSV {self.csv_path} contains labels not in class_to_idx: "
+                    f"{unknown_labels}. Known classes: {self.class_names}"
+                )
+        else:
+            all_labels = sorted(
+                {ann["label"] for anns in image_anns.values() for ann in anns}
+            )
+            self.class_names = all_labels
+            self._class_to_idx = {name: idx for idx, name in enumerate(all_labels)}
+
+        self.class_to_idx: dict[str, int] = self._class_to_idx
+        self.num_classes: int = len(self.class_names)
 
         self._image_paths: list[str] = sorted(image_anns.keys())
         self._image_anns = image_anns
@@ -339,10 +457,9 @@ class CSVInstanceDataset(Dataset):
         img_path = self.image_dir / img_rel
         anns = self._image_anns[img_rel]
 
-        image = cv2.imread(str(img_path))
-        if image is None:
-            raise RuntimeError(f"Failed to load image: {img_path}")
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        image = load_image(
+            img_path, backend=self._resolved_image_backend, as_numpy=True
+        )
         height, width = image.shape[:2]
 
         boxes = []
@@ -350,8 +467,14 @@ class CSVInstanceDataset(Dataset):
         masks = []
 
         for ann in anns:
-            boxes.append(ann["bbox"])
-            labels.append(self._class_to_idx[ann["label"]])
+            x1, y1, x2, y2 = ann["bbox"]
+            x1 = max(0.0, min(float(x1), float(width)))
+            y1 = max(0.0, min(float(y1), float(height)))
+            x2 = max(0.0, min(float(x2), float(width)))
+            y2 = max(0.0, min(float(y2), float(height)))
+            if x2 <= x1 or y2 <= y1:
+                continue
+
             mask = cv2.imread(
                 str(self.image_dir / ann["mask_path"]), cv2.IMREAD_GRAYSCALE
             )
@@ -361,6 +484,8 @@ class CSVInstanceDataset(Dataset):
                 )
             # Binarize
             mask = (mask > 0).astype(np.uint8)
+            boxes.append([x1, y1, x2, y2])
+            labels.append(self._class_to_idx[ann["label"]])
             masks.append(mask)
 
         orig_size = torch.tensor([height, width], dtype=torch.long)
@@ -375,28 +500,9 @@ class CSVInstanceDataset(Dataset):
             masks_arr = np.stack(masks, axis=0)
 
         if self.transform:
-            mask_list = [masks_arr[i] for i in range(len(masks_arr))]
-            transformed = self.transform(
-                image=image,
-                masks=mask_list,
-                bboxes=boxes_arr.tolist(),
-                labels=labels_arr.tolist(),
+            image, boxes_t, labels_t, masks_t = _apply_instance_transforms(
+                self.transform, image, boxes_arr, labels_arr, masks_arr
             )
-            image = transformed["image"]
-            bboxes_out = transformed["bboxes"]
-            labels_out = transformed["labels"]
-            masks_out = transformed["masks"]
-
-            if len(masks_out) > 0:
-                masks_arr = np.stack(masks_out, axis=0)
-            else:
-                masks_arr = np.zeros(
-                    (0, image.shape[1], image.shape[2]), dtype=np.uint8
-                )
-
-            boxes_t = torch.tensor(bboxes_out, dtype=torch.float32)
-            labels_t = torch.tensor(labels_out, dtype=torch.long)
-            masks_t = torch.from_numpy(masks_arr).float()
         else:
             image = torch.from_numpy(image).permute(2, 0, 1).float() / 255.0
             boxes_t = torch.from_numpy(boxes_arr).float()

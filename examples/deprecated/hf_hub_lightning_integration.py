@@ -1,24 +1,31 @@
-"""Example: Verifying HF Hub and PyTorch Lightning Integration.
+"""DEPRECATED: Verifying HF Hub and PyTorch Lightning Integration.
 
-This example demonstrates that Hugging Face Hub models work seamlessly with
-PyTorch Lightning's training features including checkpointing, distributed
-training, and callbacks.
-
-Usage:
-    python examples/hf_hub_lightning_integration.py
+.. deprecated::
+    This verification script is superseded by
+    ``examples/huggingface/huggingface_hub_models.py`` and the test suite in
+    ``tests/test_hf_hub_lightning_compatibility.py``.
 """
 
 from __future__ import annotations
 
-import sys
-import tempfile
-from pathlib import Path
+import warnings
 
-import pytorch_lightning as pl
-import torch
+warnings.warn(
+    "examples/deprecated/hf_hub_lightning_integration.py is deprecated; "
+    "use examples/huggingface/huggingface_hub_models.py instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
-import autotimm as at  # recommended alias
-from autotimm import (
+import sys  # noqa: E402
+import tempfile  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import pytorch_lightning as pl  # noqa: E402
+import torch  # noqa: E402
+
+import autotimm as at  # noqa: E402  # recommended alias
+from autotimm import (  # noqa: E402
     AutoTrainer,
     ImageClassifier,
     ImageDataModule,

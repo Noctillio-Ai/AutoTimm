@@ -8,52 +8,38 @@ This guide covers how to use trained object detection models for inference and p
 
 ## Loading a Detection Model
 
+Compiled checkpoints automatically adapt `_orig_mod.` keys on load, and `class_names`, `image_size`, and `data_config` are restored from checkpoint `hparams`:
+
 ```python
 import autotimm as at  # recommended alias
-from autotimm import ObjectDetector, MetricConfig, TransformConfig
+from autotimm import ObjectDetector, YOLOXDetector
 
-# Define metrics
-metrics = [
-    MetricConfig(
-        name="mAP",
-        backend="torchmetrics",
-        metric_class="MeanAveragePrecision",
-        params={"box_format": "xyxy"},
-        stages=["val"],
-    ),
-]
+# Load FCOS / YOLOX-head ObjectDetector (no compile_model=False needed)
+model = ObjectDetector.load_from_checkpoint("path/to/checkpoint.ckpt")
 
-# Load model with TransformConfig for preprocessing
-model = ObjectDetector.load_from_checkpoint(
-    "path/to/checkpoint.ckpt",
-    backbone="resnet50",
-    num_classes=80,
-    compile_model=False,                 # skip compilation for inference
-    metrics=metrics,                     # not saved in checkpoint
-    transform_config=TransformConfig(),  # not saved in checkpoint; enables preprocess()
-)
-model.eval()
+# Or load an official YOLOXDetector checkpoint
+# model = YOLOXDetector.load_from_checkpoint("path/to/yolox.ckpt")
 ```
 
 ---
 
 ## Single Image Detection (Recommended)
 
-Use the built-in `preprocess()` method for correct model-specific normalization:
+Use `model.predict()` directly with a file path (`str` / `Path`), `PIL.Image`, `np.ndarray`, `torch.Tensor`, or a list of images. It handles preprocessing and runs in temporary eval + inference mode without mutating `model.training`:
 
 ```python
-import torch
-from PIL import Image
+# Predict directly from an image path, PIL Image, numpy array, or list
+detections = model.predict("image.jpg")
 
-# Load image
-image = Image.open("image.jpg").convert("RGB")
+# detections is a list of dicts (one per image):
+# - "boxes": Tensor of shape (N, 4) in [x1, y1, x2, y2] format
+# - "scores": Tensor of shape (N,) with confidence scores
+# - "labels": Tensor of shape (N,) with class indices
+det = detections[0]
+boxes, scores, labels = det["boxes"], det["scores"], det["labels"]
 
-# Preprocess using model's native normalization
-input_tensor = model.preprocess(image)  # Returns (1, 3, 640, 640)
-
-# Detect objects
-with torch.inference_mode():
-    detections = model.predict_step(input_tensor, batch_idx=0)
+# Batch prediction works the same way
+batch_detections = model.predict(["img1.jpg", "img2.jpg"])
 ```
 
 ---
@@ -551,12 +537,6 @@ For object detection inference issues, see the [Troubleshooting - Export & Infer
 - Too many duplicate detections
 - Missing small objects
 - Score threshold tuning
-
-# 2. Lower score threshold
-pipeline = DetectionPipeline(score_threshold=0.1)
-
-# 3. Use model trained on higher resolution
-```
 
 ### Slow Inference
 

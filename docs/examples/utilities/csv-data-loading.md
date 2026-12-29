@@ -4,180 +4,160 @@ description: Runnable AutoTimm examples for loading classification, multi-label,
 
 # CSV Data Loading Examples
 
-This page demonstrates loading data from CSV files for all task types.
+Runnable examples for loading classification, object detection, semantic segmentation, and instance segmentation datasets directly from CSV files with `image_backend`, rectangular `image_size=(height, width)`, `metrics="default"`, `compile_model="auto"`, and raw-image `model.predict()`.
 
 ## CSV Classification
 
-Train a classifier using CSV-based data loading with auto-detected class names.
+**Script:** [`examples/data_training/csv_classification.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/data_training/csv_classification.py)
+
+Train a classifier from CSV (`image_path,label`) with automatic class discovery and optional `balanced_sampling=True`:
 
 ```python
-import autotimm as at  # recommended alias
-from autotimm import ImageClassifier, ImageDataModule, AutoTrainer, MetricConfig
+from autotimm import AutoTrainer, ImageClassifier, ImageDataModule
 
+data = ImageDataModule(
+    train_csv="train.csv",
+    val_csv="val.csv",
+    image_dir="./images",
+    image_size=224,
+    batch_size=32,
+    image_backend="auto",  # Options: "auto", "pil", "opencv"
+    balanced_sampling=True,
+)
+data.setup("fit")
 
-def main():
-    # CSV format: image_path,label
-    data = ImageDataModule(
-        train_csv="train.csv",
-        val_csv="val.csv",
-        image_dir="./images",
-        image_size=224,
-        batch_size=32,
-        balanced_sampling=True,  # Handle imbalanced classes
-    )
-    data.setup("fit")
+model = ImageClassifier(
+    backbone="resnet18",
+    num_classes=data.num_classes,
+    metrics="default",  # Accuracy + macro F1
+    lr=1e-3,
+    scheduler="cosine",
+    compile_model="auto",
+)
+print(model.summary()["formatted"])
 
-    model = ImageClassifier(
-        backbone="resnet50",
-        num_classes=data.num_classes,
-        metrics=[
-            MetricConfig(
-                name="accuracy",
-                backend="torchmetrics",
-                metric_class="Accuracy",
-                params={"task": "multiclass"},
-                stages=["train", "val"],
-                prog_bar=True,
-            ),
-        ],
-    )
+AutoTrainer(max_epochs=10, accelerator="auto").fit(model, datamodule=data)
 
-    trainer = AutoTrainer(max_epochs=10)
-    trainer.fit(model, datamodule=data)
-
-
-if __name__ == "__main__":
-    main()
+# Direct raw-image inference from a file path
+probs = model.predict("./images/sample.jpg", return_probs=True)
+print("Predicted class:", data.class_names[int(probs.argmax(dim=-1).item())])
 ```
 
 ---
 
 ## CSV Object Detection
 
-Train a detector from CSV with one row per bounding box.
+**Script:** [`examples/data_training/csv_detection.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/data_training/csv_detection.py)
+
+Train an object detector from CSV (`image_path,x_min,y_min,x_max,y_max,label`, one row per box) with rectangular `image_size=(384, 512)` and OpenCV decoding:
 
 ```python
-from autotimm import ObjectDetector, DetectionDataModule, AutoTrainer, MetricConfig
+from autotimm import AutoTrainer, DetectionDataModule, ObjectDetector
 
+data = DetectionDataModule(
+    train_csv="train_annotations.csv",
+    val_csv="val_annotations.csv",
+    image_dir="./images",
+    image_size=(384, 512),  # Accepts int or rectangular (height, width)
+    batch_size=16,
+    image_backend="opencv",  # Options: "auto", "pil", "opencv"
+)
+data.setup("fit")
 
-def main():
-    # CSV format: image_path,x_min,y_min,x_max,y_max,label
-    # Multiple rows per image (one per box)
-    data = DetectionDataModule(
-        train_csv="train_annotations.csv",
-        val_csv="val_annotations.csv",
-        image_dir="./images",
-        image_size=640,
-        batch_size=16,
-    )
-    data.setup("fit")
+model = ObjectDetector(
+    backbone="resnet18",  # Also supports 4-stage backbones like "convnext_tiny"
+    num_classes=data.num_classes,
+    metrics="default",  # Automatically logs val/map, val/map_50, ...
+    lr=1e-4,
+    compile_model="auto",
+)
+print(model.summary(input_size=(384, 512))["formatted"])
 
-    model = ObjectDetector(
-        backbone="resnet50",
-        num_classes=data.num_classes,
-        detection_arch="fcos",
-        metrics=[
-            MetricConfig(
-                name="mAP",
-                backend="torchmetrics",
-                metric_class="MeanAveragePrecision",
-                params={"box_format": "xyxy"},
-                stages=["val"],
-            ),
-        ],
-    )
+AutoTrainer(max_epochs=12, gradient_clip_val=1.0).fit(model, datamodule=data)
 
-    trainer = AutoTrainer(max_epochs=12, gradient_clip_val=1.0)
-    trainer.fit(model, datamodule=data)
-
-
-if __name__ == "__main__":
-    main()
+detections = model.predict("./images/val_0000.jpg")
+print(f"Detected {len(detections[0]['boxes'])} boxes")
 ```
 
 ---
 
 ## CSV Semantic Segmentation
 
-Train a segmentation model from CSV with image-mask path pairs.
+**Script:** [`examples/data_training/csv_segmentation.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/data_training/csv_segmentation.py)
+
+Train a semantic segmentor from CSV (`image_path,mask_path`) with `loss_fn="combined"` and rectangular `image_size`:
 
 ```python
-from autotimm import SemanticSegmentor, SegmentationDataModule, AutoTrainer, MetricConfig
+from autotimm import AutoTrainer, SegmentationDataModule, SemanticSegmentor
 
+data = SegmentationDataModule(
+    data_dir="./data",
+    format="csv",
+    train_csv="train_seg.csv",
+    val_csv="val_seg.csv",
+    image_size=(384, 512),  # Accepts int or rectangular (height, width)
+    batch_size=8,
+    image_backend="pil",  # Options: "auto", "pil", "opencv"
+)
 
-def main():
-    # CSV format: image_path,mask_path
-    data = SegmentationDataModule(
-        data_dir="./data",
-        format="csv",
-        train_csv="train_seg.csv",
-        val_csv="val_seg.csv",
-        image_size=512,
-        batch_size=8,
-    )
+model = SemanticSegmentor(
+    backbone="resnet18",
+    num_classes=21,
+    head_type="deeplabv3plus",
+    loss_fn="combined",
+    metrics="default",  # Logs val/iou, test/iou
+    lr=1e-4,
+    compile_model="auto",
+)
+print(model.summary(input_size=(384, 512))["formatted"])
 
-    model = SemanticSegmentor(
-        backbone="resnet50",
-        num_classes=21,
-        head_type="deeplabv3plus",
-        loss_type="combined",
-        metrics=[
-            MetricConfig(
-                name="mIoU",
-                backend="torchmetrics",
-                metric_class="JaccardIndex",
-                params={"task": "multiclass", "num_classes": 21},
-                stages=["val"],
-                prog_bar=True,
-            ),
-        ],
-    )
+AutoTrainer(
+    max_epochs=50,
+    checkpoint_monitor="val/iou",
+    checkpoint_mode="max",
+).fit(model, datamodule=data)
 
-    trainer = AutoTrainer(max_epochs=50)
-    trainer.fit(model, datamodule=data)
-
-
-if __name__ == "__main__":
-    main()
+pred_mask = model.predict("./data/images/val_0000.jpg")
+print("Predicted mask shape:", tuple(pred_mask.shape))
 ```
 
 ---
 
 ## CSV Instance Segmentation
 
-Train an instance segmentation model from CSV with per-instance binary masks.
-No pycocotools required.
+**Script:** [`examples/data_training/csv_instance_segmentation.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/data_training/csv_instance_segmentation.py)
+
+Train an instance segmentor from CSV (`image_path,x_min,y_min,x_max,y_max,label,mask_path`) with per-instance binary PNG masks — **no `pycocotools` required**:
 
 ```python
 from autotimm import (
-    InstanceSegmentor,
-    InstanceSegmentationDataModule,
     AutoTrainer,
+    InstanceSegmentationDataModule,
+    InstanceSegmentor,
 )
 
+data = InstanceSegmentationDataModule(
+    train_csv="train_instances.csv",
+    val_csv="val_instances.csv",
+    image_dir="./data",
+    image_size=(384, 512),  # Accepts int or rectangular (height, width)
+    batch_size=4,
+    image_backend="auto",  # Options: "auto", "pil", "opencv"
+)
 
-def main():
-    # CSV format: image_path,x_min,y_min,x_max,y_max,label,mask_path
-    # Multiple rows per image (one per instance)
-    data = InstanceSegmentationDataModule(
-        train_csv="train_instances.csv",
-        val_csv="val_instances.csv",
-        image_dir="./data",
-        image_size=640,
-        batch_size=4,
-    )
+model = InstanceSegmentor(
+    backbone="resnet18",  # Also supports 4-stage backbones like "convnext_tiny"
+    num_classes=10,
+    metrics="default",  # Logs val/mask_mAP_map
+    lr=1e-4,
+    compile_model="auto",
+)
+print(model.summary(input_size=(384, 512))["formatted"])
 
-    model = InstanceSegmentor(
-        backbone="resnet50",
-        num_classes=10,
-    )
+AutoTrainer(max_epochs=24).fit(model, datamodule=data)
 
-    trainer = AutoTrainer(max_epochs=24)
-    trainer.fit(model, datamodule=data)
-
-
-if __name__ == "__main__":
-    main()
+preds = model.predict("./data/images/val_0000.jpg")
+print(f"Predicted {len(preds[0]['boxes'])} instances")
 ```
 
 ---
@@ -194,5 +174,5 @@ python examples/data_training/csv_instance_segmentation.py
 **See Also:**
 
 - [CSV Data Loading Guide](../../user-guide/data-loading/csv-data.md) - Full CSV data documentation
+- [CLI CSV Classification Config](cli.md#csv-classification) - Train from CSV via YAML config
 - [Data Handling Examples](data-handling.md) - Folder-based and augmentation examples
-- [Data Loading Guide](../../user-guide/data-loading/index.md) - Complete data loading overview

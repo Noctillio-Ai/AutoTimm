@@ -1,7 +1,11 @@
-"""Example: Explore available YOLOX models and components.
+"""Explore available YOLOX models, backbones, necks, and heads.
 
-This script demonstrates how to discover and inspect YOLOX models,
-backbones, necks, and heads available in AutoTimm.
+This script demonstrates how to discover and inspect official YOLOX variants
+and components available in AutoTimm, including official pretrained weight
+availability for ``YOLOXDetector``.
+
+Usage:
+    python examples/computer_vision/explore_yolox_models.py
 """
 
 from autotimm import (
@@ -12,26 +16,29 @@ from autotimm import (
     list_yolox_necks,
 )
 
+PRETRAINED_AVAILABLE = {"yolox-tiny", "yolox-s", "yolox-m", "yolox-l", "yolox-x"}
+
 
 def main():
     print("\n" + "=" * 80)
     print("YOLOX Models Explorer")
     print("=" * 80 + "\n")
 
-    # List all models
+    # 1. List all models
     print("Available YOLOX Models:")
     print("-" * 80)
     models = list_yolox_models()
     for model in models:
         info = get_yolox_model_info(model)
+        pretrained_tag = "yes" if model in PRETRAINED_AVAILABLE else "no (scratch)"
         print(
             f"  {model:<12} - Params: {info['params']:<8} "
             f"FLOPs: {info['flops']:<8} mAP: {info['mAP']:<6.1f} "
-            f"({info['description']})"
+            f"Pretrained: {pretrained_tag:<13} ({info['description']})"
         )
     print()
 
-    # Show detailed model info for YOLOX-S
+    # 2. Show detailed model info for YOLOX-S
     print("\nDetailed Info for YOLOX-S:")
     print("-" * 80)
     info = get_yolox_model_info("yolox-s")
@@ -50,47 +57,34 @@ def main():
     print(f"  Description:       {info['description']}")
     print()
 
-    # List backbones
+    # 3. List components
     print("\nAvailable Backbones:")
     print("-" * 80)
-    backbones = list_yolox_backbones()
-    for backbone in backbones:
+    for backbone in list_yolox_backbones():
         print(f"  - {backbone}")
-    print()
 
-    # List necks
     print("\nAvailable Necks:")
     print("-" * 80)
-    necks = list_yolox_necks()
-    for neck in necks:
+    for neck in list_yolox_necks():
         print(f"  - {neck}")
-    print()
 
-    # List heads
     print("\nAvailable Heads:")
     print("-" * 80)
-    heads = list_yolox_heads()
-    for head in heads:
+    for head in list_yolox_heads():
         print(f"  - {head}")
     print()
 
-    # Show verbose output for all components
+    # 4. Verbose output for all components
     print("\n" + "=" * 80)
     print("Verbose Mode - Full Details")
     print("=" * 80 + "\n")
 
-    # Verbose models
     list_yolox_models(verbose=True)
-
-    # Verbose backbones
     list_yolox_backbones(verbose=True)
-
-    # Verbose necks
     list_yolox_necks(verbose=True)
-
-    # Verbose heads
     list_yolox_heads(verbose=True)
 
+    # 5. Nano vs X comparison
     print("\n" + "=" * 80)
     print("Comparison: Nano vs X")
     print("=" * 80 + "\n")
@@ -126,10 +120,11 @@ def main():
     )
     print()
 
-    print("Trade-offs:")
-    print("  - YOLOX-Nano: 110x fewer FLOPs, runs on edge devices")
-    print("  - YOLOX-X: 2x better accuracy, best for high-accuracy applications")
-    print()
+    print("Quick Start with Official Pretrained Weights:")
+    print("  from autotimm import YOLOXDetector")
+    print('  model = YOLOXDetector(model_name="yolox-s", num_classes=80, pretrained=True, metrics="default")')
+    print('  print(model.summary()["formatted"])')
+    print("  See examples/computer_vision/yolox_official.py for a full training script.\n")
 
 
 if __name__ == "__main__":

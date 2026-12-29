@@ -149,20 +149,24 @@ data = ImageDataModule(
 ```python
 ImageDataModule(
     train_csv="train.csv",          # Path to training CSV
-    val_csv=None,                   # Optional validation CSV
-    test_csv=None,                  # Optional test CSV
+    val_csv=None,                   # Optional validation CSV (inherits class_to_idx from train_csv)
+    test_csv=None,                  # Optional test CSV (inherits class_to_idx from train_csv)
     image_dir="./images",           # Root directory for image paths
     image_column=None,              # Image column name (default: first column)
     label_column=None,              # Label column name (default: second column)
-    image_size=224,                 # Target image size
+    image_size=224,                 # Target image size: int or (height, width) tuple
     batch_size=32,                  # Batch size
     num_workers=4,                  # Data loading workers
     val_split=0.1,                  # Val split (when no val_csv)
     transform_backend="torchvision",  # "torchvision" or "albumentations"
+    image_backend="auto",           # RGB decoder: "auto", "pil", or "opencv"
     augmentation_preset=None,       # Preset name
     balanced_sampling=False,        # Weighted sampling for imbalanced data
 )
 ```
+
+!!! note "Consistent class indices across CSV splits"
+    When `val_csv` or `test_csv` is provided (including during standalone `setup("validate")` / `setup("test")` calls), all CSV DataModules automatically propagate `class_to_idx` (or `label_names` for multi-label) from `train_csv` so validation/test labels never shift even if a split only contains a subset of classes. When using `CSVImageDataset`, `CSVDetectionDataset`, or `CSVInstanceDataset` directly, pass `class_to_idx=train_ds.class_to_idx`.
 
 ---
 
@@ -209,16 +213,17 @@ data = DetectionDataModule(
 ```python
 DetectionDataModule(
     train_csv="train.csv",          # Path to training CSV
-    val_csv=None,                   # Optional validation CSV
-    test_csv=None,                  # Optional test CSV
+    val_csv=None,                   # Optional validation CSV (inherits class_to_idx from train_csv)
+    test_csv=None,                  # Optional test CSV (inherits class_to_idx from train_csv)
     image_dir="./images",           # Root directory for images
     image_column="image_path",      # Image column name
     bbox_columns=None,              # Bbox columns (default: x_min,y_min,x_max,y_max)
     label_column="label",           # Label column name
-    image_size=640,                 # Target image size
+    image_size=640,                 # Target image size: int or (height, width) tuple
     batch_size=16,                  # Batch size
     num_workers=4,                  # Data loading workers
     augmentation_preset="default",  # "default" or "strong"
+    image_backend="auto",           # RGB decoder: "auto" (opencv), "pil", or "opencv"
     min_bbox_area=0.0,              # Minimum bbox area filter
 )
 ```
@@ -248,13 +253,14 @@ data = SegmentationDataModule(
 SegmentationDataModule(
     data_dir="./data",              # Root for resolving CSV paths
     format="csv",                   # Must be "csv" for CSV mode
-    train_csv="train.csv",         # Path to training CSV
+    train_csv="train.csv",          # Path to training CSV
     val_csv=None,                   # Optional validation CSV
     test_csv=None,                  # Optional test CSV
-    image_size=512,                 # Target image size
+    image_size=512,                 # Target image size: int or (height, width) tuple
     batch_size=8,                   # Batch size
     num_workers=4,                  # Data loading workers
     augmentation_preset="default",  # "default", "strong", or "light"
+    image_backend="auto",           # RGB decoder: "auto" (opencv), "pil", or "opencv" (masks always use PIL)
     ignore_index=255,               # Ignore label for unlabeled pixels
 )
 ```
@@ -295,17 +301,18 @@ data = InstanceSegmentationDataModule(
 ```python
 InstanceSegmentationDataModule(
     train_csv="train.csv",          # Path to training CSV
-    val_csv=None,                   # Optional validation CSV
-    test_csv=None,                  # Optional test CSV
+    val_csv=None,                   # Optional validation CSV (inherits class_to_idx from train_csv)
+    test_csv=None,                  # Optional test CSV (inherits class_to_idx from train_csv)
     image_dir="./data",             # Root directory for images and masks
     image_column="image_path",      # Image column name
     bbox_columns=None,              # Bbox columns (default: x_min,y_min,x_max,y_max)
     label_column="label",           # Label column name
     mask_column="mask_path",        # Mask column name
-    image_size=640,                 # Target image size
+    image_size=640,                 # Target image size: int or (height, width) tuple
     batch_size=4,                   # Batch size
     num_workers=4,                  # Data loading workers
     augmentation_preset="default",  # "default", "strong", or "light"
+    image_backend="auto",           # RGB decoder: "auto" (opencv), "pil", or "opencv"
 )
 ```
 
@@ -421,7 +428,7 @@ model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=21,
     head_type="deeplabv3plus",
-    loss_type="combined",
+    loss_fn="combined",
     metrics=[
         MetricConfig(
             name="mIoU",
@@ -442,6 +449,26 @@ trainer.fit(model, datamodule=data)
 ---
 
 ## Tips
+
+### Image Decoding Backend (`image_backend`)
+
+All CSV DataModules and CSV datasets accept `image_backend` (`"auto"`, `"pil"`, or `"opencv"`):
+
+- `"auto"` *(default)*: uses `"pil"` with torchvision and `"opencv"` with albumentations (and `"opencv"` for detection/segmentation/instance tasks).
+- `"pil"`: decodes RGB images with `PIL.Image.open(...).convert("RGB")` — works with both torchvision and albumentations.
+- `"opencv"`: decodes RGB images with `cv2.imread` + `BGR2RGB` — works with both torchvision and albumentations.
+- Semantic segmentation masks always decode via PIL so palettized PNG masks preserve exact class IDs.
+
+```python
+# Example: use PIL decoding for CSV object detection
+data = DetectionDataModule(
+    train_csv="train_annotations.csv",
+    val_csv="val_annotations.csv",
+    image_dir="./images",
+    image_size=(480, 640),
+    image_backend="pil",
+)
+```
 
 ### Path Resolution
 

@@ -13,40 +13,33 @@ TorchScript allows you to serialize PyTorch models for deployment in C++ applica
 ### CLI Export (Quickest)
 
 ```bash
-python -m autotimm.export.export_jit \
+autotimm export-jit \
     --checkpoint checkpoint.ckpt \
     --output model.pt \
-    --task-class ImageClassifier
+    --task-class ImageClassifier \
+    --input-size 224
 ```
 
+(You can also invoke `python -m autotimm.export.export_jit ...` directly. Explicit `--input-size` overrides checkpoint hparams.)
+
 ### Basic TorchScript Export
+
+AutoTimm's `export_to_torchscript()` automatically unwraps `torch.compile` (`_orig_mod`) wrappers and embeds model metadata into `_extra_files["autotimm_metadata.json"]`:
 
 ```python
 import autotimm as at  # recommended alias
 import torch
-from autotimm import ImageClassifier, MetricConfig
+from autotimm import ImageClassifier, export_to_torchscript, load_export_metadata
 
-# Load model
-metrics = [MetricConfig(name="accuracy", backend="torchmetrics",
-                        metric_class="Accuracy", params={"task": "multiclass"},
-                        stages=["val"])]
-model = ImageClassifier.load_from_checkpoint(
-    "checkpoint.ckpt",
-    backbone="resnet50",
-    num_classes=10,
-    compile_model=False,  # skip compilation for export
-    metrics=metrics,      # not saved in checkpoint
-)
-model.eval()
+# Load model (no need to manually pass compile_model=False)
+model = ImageClassifier.load_from_checkpoint("checkpoint.ckpt")
 
-# Create example input
+# Export to TorchScript
 example_input = torch.randn(1, 3, 224, 224)
+scripted_model = export_to_torchscript(model, "model.pt", example_input=example_input)
 
-# Trace the model
-traced_model = torch.jit.trace(model, example_input)
-
-# Save
-traced_model.save("model_scripted.pt")
+# Read back embedded metadata (task_class, backbone, num_classes, class_names, image_size, data_config)
+meta = load_export_metadata("model.pt")
 ```
 
 ### Using Traced Model
@@ -89,13 +82,13 @@ ONNX (Open Neural Network Exchange) is a cross-platform format supported by many
 ### CLI Export (Quickest)
 
 ```bash
-python -m autotimm.export.export_onnx \
+autotimm export-onnx \
     --checkpoint checkpoint.ckpt \
     --output model.onnx \
     --task-class ImageClassifier
 
-# With additional options
-python -m autotimm.export.export_onnx \
+# With additional options (explicit --input-size always takes precedence over hparams)
+autotimm export-onnx \
     --checkpoint checkpoint.ckpt \
     --output model.onnx \
     --task-class ObjectDetector \
@@ -106,13 +99,14 @@ python -m autotimm.export.export_onnx \
 
 ### Basic ONNX Export
 
+AutoTimm's `export_to_onnx()` automatically unwraps `torch.compile` (`_orig_mod`) wrappers and embeds self-describing metadata in `metadata_props["autotimm_metadata"]`:
+
 ```python
-from autotimm import ImageClassifier, export_to_onnx
+from autotimm import ImageClassifier, export_to_onnx, load_export_metadata
 import torch
 
-# Load model
-model = ImageClassifier.load_from_checkpoint("checkpoint.ckpt", compile_model=False)
-model.eval()
+# Load model (compiled models are unwrapped automatically during export)
+model = ImageClassifier.load_from_checkpoint("checkpoint.ckpt")
 
 # Export to ONNX
 example_input = torch.randn(1, 3, 224, 224)
@@ -120,9 +114,14 @@ export_to_onnx(model, "model.onnx", example_input)
 
 # Or use the convenience method
 model.to_onnx("model.onnx")
+
+# Read embedded metadata
+meta = load_export_metadata("model.onnx")
 ```
 
 ### Verify and Validate
+
+`validate_onnx_export()` and `validate_torchscript_export()` work across classification, segmentation, detection (flattening nested list/tuple outputs), and GPU models:
 
 ```python
 from autotimm.export import validate_onnx_export
@@ -235,20 +234,22 @@ traced_model.save("detector_scripted.pt")
 
 ### Detection Model to ONNX
 
+Both FCOS (`detection_arch="fcos"`) and YOLOX-head (`detection_arch="yolox"`) `ObjectDetector` models, as well as `YOLOXDetector` and `InstanceSegmentor`, are supported:
+
 ```python
 from autotimm import ObjectDetector, export_to_onnx
 import torch
 
-# Export detection model
-model = ObjectDetector.load_from_checkpoint("detector.ckpt", compile_model=False)
-model.eval()
+# Export detection model (FCOS or detection_arch="yolox")
+model = ObjectDetector.load_from_checkpoint("detector.ckpt")
 
 example_input = torch.randn(1, 3, 640, 640)
 export_to_onnx(model, "detector.onnx", example_input)
 
 # Or use convenience method
 model.to_onnx("detector.onnx", example_input=example_input)
-# Detection outputs are automatically flattened: cls_l0..cls_l4, reg_l0..reg_l4, ctr_l0..ctr_l4
+# FCOS outputs: cls_l0..cls_l4, reg_l0..reg_l4, ctr_l0..ctr_l4
+# ObjectDetector(detection_arch="yolox") outputs: cls_l0..cls_l4, reg_l0..reg_l4
 ```
 
 ---
@@ -324,16 +325,25 @@ torch.save(model_quantized.state_dict(), "model_quantized.pth")
 
 For maximum inference throughput on NVIDIA GPUs, convert an ONNX model to a TensorRT engine. This is a two-step process: first export to ONNX, then convert to TensorRT.
 
-### Quick Convert via trtexec
+### Quick Convert via `autotimm-flow` or `trtexec`
+
+`autotimm-flow tensorrt-convert` automatically attaches a TensorRT `IOptimizationProfile` whenever the ONNX model has dynamic batch dimensions (`--max-batch-size`, default `8`):
 
 ```bash
 # Step 1: Export to ONNX
-python -m autotimm.export.export_onnx \
+autotimm export-onnx \
     --checkpoint checkpoint.ckpt \
     --output model.onnx \
     --task-class ImageClassifier
 
-# Step 2: Convert to TensorRT engine
+# Step 2: Convert to TensorRT engine (handles dynamic batch profiles automatically)
+autotimm-flow tensorrt-convert \
+    --onnx model.onnx \
+    --output model.engine \
+    --workspace-gb 1 \
+    --max-batch-size 8
+
+# Or via trtexec
 trtexec --onnx=model.onnx --saveEngine=model.engine --fp16
 ```
 
@@ -493,14 +503,6 @@ For model export issues, see the [Troubleshooting - Export & Inference](../../tr
 - Model size too large
 - Inference speed not improved
 - Format compatibility issues
-
-# 2. Enable optimizations
-sess_options = ort.SessionOptions()
-sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-
-# 3. Use quantization
-# 4. Process in batches
-```
 
 ---
 

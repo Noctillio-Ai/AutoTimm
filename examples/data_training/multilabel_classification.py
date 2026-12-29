@@ -1,10 +1,12 @@
 """Multi-label image classification with AutoTimm.
 
 This example demonstrates:
-- Using MultiLabelImageDataModule to load CSV-based multi-label data
-- Training ImageClassifier with multi_label=True (BCEWithLogitsLoss + sigmoid)
-- Configuring multilabel metrics (MultilabelAccuracy, MultilabelF1Score)
-- Inference with per-label sigmoid probabilities
+- Using ``MultiLabelImageDataModule`` to load CSV-based multi-label data
+- Training ``ImageClassifier`` with ``multi_label=True`` (BCEWithLogitsLoss + sigmoid)
+- One-line multi-label metrics via ``metrics="default"`` (automatically uses
+  multilabel Accuracy + macro F1Score)
+- Configurable ``image_backend`` (``"auto" | "pil" | "opencv"``) and ``compile_model="auto"``
+- Model inspection via ``model.summary()`` and direct raw-image ``model.predict()``
 
 Usage:
     python examples/data_training/multilabel_classification.py
@@ -21,7 +23,6 @@ from PIL import Image
 from autotimm import (
     AutoTrainer,
     ImageClassifier,
-    MetricConfig,
     MultiLabelImageDataModule,
 )
 
@@ -60,13 +61,11 @@ def main():
     # ------------------------------------------------------------------
     # 1. Prepare data (replace with your own CSV files and image dir)
     # ------------------------------------------------------------------
-    # For this demo we create a tiny synthetic dataset.
     # In practice your CSVs look like:
     #
     #   image_path,cat,dog,outdoor,indoor
     #   img_001.jpg,1,0,1,0
     #   img_002.jpg,0,1,0,1
-    #   ...
     tmpdir = tempfile.mkdtemp()
     train_csv, val_csv, image_dir = create_demo_dataset(tmpdir)
 
@@ -79,51 +78,33 @@ def main():
         image_size=224,
         batch_size=16,
         num_workers=0,
+        image_backend="auto",  # Options: "auto", "pil", "opencv"
     )
+    data.setup("fit")
 
     # ------------------------------------------------------------------
-    # 2. Define multilabel metrics
+    # 2. Create model with multi_label=True and metrics="default"
     # ------------------------------------------------------------------
-    # Use torchmetrics.classification.Multilabel* metrics.
-    # Note: num_labels is required; num_classes and task are auto-injected
-    # and filtered as needed by MetricManager.
-    metric_configs = [
-        MetricConfig(
-            name="accuracy",
-            backend="torchmetrics",
-            metric_class="MultilabelAccuracy",
-            params={"num_labels": num_labels},
-            stages=["train", "val"],
-            prog_bar=True,
-        ),
-        MetricConfig(
-            name="f1",
-            backend="torchmetrics",
-            metric_class="MultilabelF1Score",
-            params={"num_labels": num_labels, "average": "macro"},
-            stages=["val"],
-        ),
-    ]
-
-    # ------------------------------------------------------------------
-    # 3. Create model with multi_label=True
-    # ------------------------------------------------------------------
-    # This switches:
-    #   - Loss:       CrossEntropyLoss  ->  BCEWithLogitsLoss
-    #   - Predictions: argmax            ->  sigmoid > threshold
-    #   - predict_step: softmax          ->  sigmoid
+    # multi_label=True switches:
+    #   - Loss:       CrossEntropyLoss -> BCEWithLogitsLoss
+    #   - Metrics:    metrics="default" -> Multilabel Accuracy + macro F1
+    #   - predict():  return_probs=True -> sigmoid probabilities
+    # Pass explicit list[MetricConfig] if you need custom multi-label metrics.
     model = ImageClassifier(
         backbone="resnet18",
         num_classes=num_labels,
         multi_label=True,
         threshold=0.5,
-        metrics=metric_configs,
+        metrics="default",
         lr=1e-3,
         scheduler="cosine",
+        compile_model="auto",
     )
 
+    print(model.summary()["formatted"])
+
     # ------------------------------------------------------------------
-    # 4. Train
+    # 3. Train
     # ------------------------------------------------------------------
     trainer = AutoTrainer(
         max_epochs=3,
@@ -132,11 +113,17 @@ def main():
 
     trainer.fit(model, datamodule=data)
 
-    print("\nTraining complete!")
-    print(
-        "In production, replace the synthetic dataset with your own CSV "
-        "and image directory."
-    )
+    # ------------------------------------------------------------------
+    # 4. Direct raw-image inference with per-label sigmoid probabilities
+    # ------------------------------------------------------------------
+    sample_image = os.path.join(image_dir, "val_0000.jpg")
+    probs = model.predict(sample_image, return_probs=True)[0]
+    active = [
+        f"{name} ({prob:.2f})"
+        for name, prob in zip(data.label_names, probs.tolist())
+        if prob >= model._threshold
+    ]
+    print(f"\nPredicted labels (>= {model._threshold}): {active}")
 
 
 if __name__ == "__main__":

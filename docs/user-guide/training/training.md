@@ -52,6 +52,17 @@ trainer.fit(model, datamodule=data)
 trainer.test(model, datamodule=data)
 ```
 
+!!! tip "Automatic Compatibility Validation"
+    `AutoTrainer.fit()` automatically runs `validate_compatibility(model, datamodule)` before training begins (and right after `datamodule.setup("fit")`), catching `num_classes` / `num_labels` and `ignore_index` mismatches early with an actionable `ValueError`. You can also call `autotimm.validate_compatibility(model, datamodule)` directly.
+
+### Testing & Safe `ckpt_path="best"`
+
+`AutoTrainer.test()` matches PyTorch Lightning's `Trainer.test()` signature (`model`, `dataloaders`, `ckpt_path="best"`, `verbose=True`, `datamodule=None`, `weights_only=None`):
+
+- After `trainer.fit(...)`, `trainer.test(datamodule=data)` loads the best checkpoint recorded by `ModelCheckpoint`.
+- If you pass a model to a fresh, unfitted `AutoTrainer` with default root directory and no explicit checkpoint directory, `ckpt_path="best"` safely falls back to the current model weights instead of silently loading a stale checkpoint from `./`.
+- Pass `weights_only=True` or `False` to control PyTorch checkpoint deserialization when needed.
+
 ### With Checkpointing
 
 Save the best model based on a metric:
@@ -143,9 +154,16 @@ trainer = AutoTrainer(
 | Parameter | Description |
 |-----------|-------------|
 | `auto_lr` | Enable learning rate finder |
-| `auto_batch_size` | Enable batch size finder |
+| `auto_batch_size` | Enable batch size finder (auto-disabled on CPU, MPS, and multi-GPU/DDP setups) |
 | `lr_find_kwargs` | `min_lr`, `max_lr`, `num_training`, `mode`, `early_stop_threshold` |
 | `batch_size_kwargs` | `mode` ("power" or "binsearch"), `steps_per_trial`, `init_val`, `max_trials` |
+
+!!! note "Automatic Compatibility & Distributed Safety Checks"
+    - **Multi-GPU / DDP batch size tuning**: Under default auto-tuning (`tuner_config=None` or `True`), `auto_batch_size` is automatically disabled on CPU, MPS, and multi-GPU/distributed (`ddp`, `devices > 1`, or `devices=[0, 1]`) setups where Lightning's `BatchSizeFinder` is unsupported. Passing an explicit `TunerConfig(auto_batch_size=True)` with multi-device/DDP emits a `UserWarning` and disables `auto_batch_size` automatically.
+    - **`balanced_sampling=True` under DDP**: `AutoTrainer.fit()` emits a `UserWarning` when `datamodule.balanced_sampling=True` is combined with multi-GPU DDP (`world_size > 1` and `use_distributed_sampler=True`), since Lightning replaces `WeightedRandomSampler` with `DistributedSampler`.
+    - **Model–DataModule compatibility**: `AutoTrainer.fit()` calls `validate_compatibility(model, datamodule)` to reject mismatched `num_classes`/`num_labels`, mismatched `ignore_index`, or pairing `ImageClassifier(multi_label=True)` with `ImageDataModule` (or `multi_label=False` with `MultiLabelImageDataModule`).
+    - **Checkpoint fallback**: When `checkpoint_monitor="auto"` is used with a detection or instance-segmentation model that has no validation metrics configured (e.g. `metrics=[]`), `AutoTrainer` warns and falls back to monitoring `train/loss` (`mode="min"`).
+    - **Checkpoint resume**: When resuming training with `trainer.fit(..., ckpt_path="...")`, auto-tuning is automatically skipped to preserve the resumed optimizer and schedule state.
 
 ## Multi-GPU Training
 
@@ -155,7 +173,7 @@ trainer = AutoTrainer(
 trainer = AutoTrainer(
     max_epochs=10,
     accelerator="gpu",
-    devices=2,              # Number of GPUs
+    devices=[0, 1],         # Device count (2), device list ([0, 1]), or "auto"
     strategy="ddp",         # Distributed Data Parallel
     precision="bf16-mixed",
 )
@@ -212,14 +230,23 @@ trainer = AutoTrainer(max_epochs=10, val_check_interval=0.25)
 
 ## Callbacks
 
-Add custom callbacks:
+Pass either a list of callbacks or a single `Callback` instance (caller lists are never mutated in place). AutoTimm also ships with `GradualUnfreezeCallback` for single-run progressive backbone unfreezing (see the [Transformers: Fine-Tuning & From Scratch Guide](../guides/transformer-training.md)):
 
 ```python
+from autotimm import GradualUnfreezeCallback
 from pytorch_lightning.callbacks import EarlyStopping, LearningRateMonitor
 
+# Single callback
+trainer = AutoTrainer(
+    max_epochs=100,
+    callbacks=EarlyStopping(monitor="val/loss", patience=10, mode="min"),
+)
+
+# Multiple callbacks (including progressive unfreezing)
 trainer = AutoTrainer(
     max_epochs=100,
     callbacks=[
+        GradualUnfreezeCallback(unfreeze_epoch=5, blocks_per_step=2, backbone_lr_mult=0.1),
         EarlyStopping(monitor="val/loss", patience=10, mode="min"),
         LearningRateMonitor(logging_interval="step"),
     ],
@@ -228,7 +255,7 @@ trainer = AutoTrainer(
 
 ## Resume Training
 
-Resume from a checkpoint:
+Resume from a checkpoint (auto-tuning is automatically skipped on resume):
 
 ```python
 trainer = AutoTrainer(max_epochs=20)
@@ -300,6 +327,8 @@ trainer.test(model, datamodule=data)
 
 ## Optimizers and Schedulers
 
+For the complete inventory of all 15 PyTorch optimizers, 23 `timm` optimizers, 21 dynamic schedulers, warmup options (`warmup_epochs`, `warmup_start_factor`), differential LRs (`backbone_lr_mult`, `layer_decay`), and custom optimizer/scheduler/metric examples (dotted dict, direct Python class, or factory callable), see [Metrics, Optimizers & LR Schedulers](optimizers-schedulers-metrics.md).
+
 ### Available Optimizers
 
 AutoTimm supports all PyTorch and timm optimizers. Use `list_optimizers()` to discover available options:
@@ -331,14 +360,19 @@ print("PyTorch schedulers:", schedulers["torch"])
 print("Timm schedulers:", schedulers.get("timm", []))
 ```
 
-**Common schedulers:**
+**Common schedulers and default step intervals:**
 
-- **CosineAnnealingLR**: `scheduler="cosineannealinglr"`
-- **CosineAnnealingWarmRestarts**: `scheduler="cosineannealingwarmrestarts"`
-- **MultiStepLR**: `scheduler="multisteplr"`
-- **OneCycleLR**: `scheduler="onecyclelr"`
-- **ReduceLROnPlateau**: `scheduler="reducelronplateau"`
-- **StepLR**: `scheduler="steplr"`
+| Scheduler | Default `interval` | Notes |
+|-----------|--------------------|-------|
+| `cosine` | `"step"` | Smooth cosine decay across training steps |
+| `onecycle` | `"step"` | Super-convergence per-step schedule |
+| `step` | `"epoch"` | Decays LR every `step_size` epochs |
+| `multistep` | `"epoch"` | Decays LR at `milestones` epochs |
+| `exponential` | `"epoch"` | Multiplies LR by `gamma` each epoch |
+| `plateau` | `"epoch"` | Reduces LR when monitored metric plateaus |
+| `cosine_with_restarts` | `"epoch"` | Cosine annealing with warm restarts |
+
+You can override the default interval for any scheduler with `scheduler_kwargs={"interval": "epoch"}` or `"step"`. Any PyTorch or timm scheduler name from `list_schedulers()` (e.g. `"cosineannealinglr"`, `"multisteplr"`, `"onecyclelr"`, `"reducelronplateau"`, `"steplr"`) is also supported.
 
 ### Using Custom Optimizers
 
@@ -460,6 +494,8 @@ trainer_phase2.fit(model, datamodule=data)
 
 ### Transformer-Based Detection
 
+For full fine-tuning strategies (`freeze_backbone`, `backbone_lr_mult`, `layer_decay`, `warmup_epochs`, `GradualUnfreezeCallback`) and from-scratch Vision Transformer recipes, see [Fine-Tuning & Training Vision Transformers](../guides/transformer-training.md).
+
 When using Vision Transformers for detection:
 
 ```python
@@ -538,13 +574,13 @@ autotimm fit --config config.yaml --trainer.fast_dev_run true
 AutoTrainer(
     max_epochs=10,                  # Training epochs
     accelerator="auto",             # "auto", "gpu", "cpu", "tpu"
-    devices="auto",                 # Number of devices or "auto"
+    devices="auto",                 # int, list[int] (e.g. [0, 1]), str, or "auto"
     precision=32,                   # 32, 16, "bf16-mixed", "16-mixed"
     logger=False,                   # LoggerManager, list of LoggerConfig, or False
-    tuner_config=None,              # TunerConfig for auto-tuning
-    checkpoint_monitor="val/loss",   # Metric to monitor for checkpointing
-    checkpoint_mode="min",          # "max" or "min"
-    callbacks=None,                 # List of Lightning callbacks
+    tuner_config=None,              # TunerConfig, True, False, or None (auto)
+    checkpoint_monitor="auto",      # "auto" (task default), metric name, or None
+    checkpoint_mode="min",          # "max" or "min" (ignored when monitor="auto")
+    callbacks=None,                 # Single Callback or list of Lightning callbacks
     default_root_dir=".",           # Root directory for logs/checkpoints
     gradient_clip_val=None,         # Gradient clipping value
     accumulate_grad_batches=1,      # Gradient accumulation steps

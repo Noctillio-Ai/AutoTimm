@@ -5,8 +5,9 @@ from __future__ import annotations
 import multiprocessing
 import platform
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import pytorch_lightning as pl
 from pytorch_lightning.tuner import Tuner
@@ -51,6 +52,107 @@ def _disable_opencv_threads() -> None:
     cv2.setNumThreads(0)
 
 
+def _get_int_attr(obj: Any, attr: str) -> int | None:
+    """Safely extract an integer attribute from *obj* or its ``hparams``."""
+    try:
+        val = getattr(obj, attr, None)
+    except Exception:
+        val = None
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+
+    try:
+        hparams = getattr(obj, "hparams", None)
+    except Exception:
+        hparams = None
+    if isinstance(hparams, Mapping):
+        hval = hparams.get(attr)
+        if isinstance(hval, int) and not isinstance(hval, bool):
+            return hval
+    return None
+
+
+def validate_compatibility(model: Any, datamodule: Any) -> None:
+    """Validate that *model* and *datamodule* have compatible settings.
+
+    Checks performed when both sides expose integer values:
+    - ``num_classes`` on *model* vs. ``num_classes`` (or ``num_labels``) on
+      *datamodule*.
+    - ``ignore_index`` on *model* vs. ``ignore_index`` on *datamodule*.
+
+    Raises:
+        ValueError: If any checked setting is mismatched between *model* and
+            *datamodule*.
+    """
+    if model is None or datamodule is None:
+        return
+
+    model_num_classes = _get_int_attr(model, "num_classes")
+    dm_attr = "num_classes"
+    dm_num_classes = _get_int_attr(datamodule, "num_classes")
+    if dm_num_classes is None:
+        dm_num_classes = _get_int_attr(datamodule, "num_labels")
+        if dm_num_classes is not None:
+            dm_attr = "num_labels"
+
+    if (
+        model_num_classes is not None
+        and dm_num_classes is not None
+        and model_num_classes != dm_num_classes
+    ):
+        raise ValueError(
+            f"Incompatible model and datamodule: model has "
+            f"num_classes={model_num_classes}, but datamodule has "
+            f"{dm_attr}={dm_num_classes}. "
+            f"Pass num_classes={dm_num_classes} when constructing "
+            f"{type(model).__name__} (or check your dataset) so they match."
+        )
+
+    model_ignore_index = _get_int_attr(model, "ignore_index")
+    dm_ignore_index = _get_int_attr(datamodule, "ignore_index")
+    if (
+        model_ignore_index is not None
+        and dm_ignore_index is not None
+        and model_ignore_index != dm_ignore_index
+    ):
+        raise ValueError(
+            f"Incompatible model and datamodule: model has "
+            f"ignore_index={model_ignore_index}, but datamodule has "
+            f"ignore_index={dm_ignore_index}. "
+            f"Set ignore_index={dm_ignore_index} on {type(model).__name__} "
+            f"(or ignore_index={model_ignore_index} on "
+            f"{type(datamodule).__name__}) so they match."
+        )
+
+    # Check single-label vs multi-label classification mismatch
+    model_multi_label = getattr(model, "_multi_label", None)
+    dm_type_name = type(datamodule).__name__
+    if model_multi_label is False and dm_type_name == "MultiLabelImageDataModule":
+        raise ValueError(
+            "Incompatible model and datamodule: MultiLabelImageDataModule "
+            "produces multi-hot label vectors, but ImageClassifier has "
+            "multi_label=False. Pass multi_label=True to ImageClassifier."
+        )
+    if model_multi_label is True and dm_type_name == "ImageDataModule":
+        raise ValueError(
+            "Incompatible model and datamodule: ImageDataModule produces "
+            "single integer class labels, but ImageClassifier has "
+            "multi_label=True. Use MultiLabelImageDataModule or pass "
+            "multi_label=False to ImageClassifier."
+        )
+
+
+class _CompatibilityCheckCallback(pl.Callback):
+    """Run ``validate_compatibility`` right after ``datamodule.setup('fit')``."""
+
+    def on_fit_start(
+        self, trainer: pl.Trainer, pl_module: pl.LightningModule
+    ) -> None:
+        datamodule = getattr(trainer, "datamodule", None)
+        if datamodule is not None:
+            validate_compatibility(pl_module, datamodule)
+
+
 # Checkpoint metric used when a task doesn't declare one.
 _DEFAULT_CHECKPOINT_MONITOR = ("val/loss", "min")
 
@@ -64,16 +166,91 @@ def _checkpoint_monitor_for(model: Any) -> tuple[str, str]:
     return getattr(model, "default_checkpoint_monitor", _DEFAULT_CHECKPOINT_MONITOR)
 
 
+class _AutoTimmModelCheckpoint(pl.callbacks.ModelCheckpoint):
+    """ModelCheckpoint that resolves sanitized slash-free monitor keys.
+
+    AutoTimm replaces ``/`` with ``_`` in default checkpoint filename templates
+    (e.g. ``best-{epoch}-{val_loss:.4f}`` while monitoring ``val/loss``).
+    Injecting the ``_``-sanitized key into the formatting metrics dict ensures
+    Lightning substitutes the actual metric value instead of ``0.0000``, without
+    creating subdirectories.
+    """
+
+    def format_checkpoint_name(
+        self,
+        metrics: dict[str, Any],
+        filename: str | None = None,
+        ver: int | None = None,
+        prefix: str | None = None,
+    ) -> str:
+        if self.monitor and "/" in self.monitor and self.monitor in metrics:
+            safe_monitor = self.monitor.replace("/", "_")
+            if safe_monitor not in metrics:
+                metrics = {**metrics, safe_monitor: metrics[self.monitor]}
+        return super().format_checkpoint_name(
+            metrics, filename=filename, ver=ver, prefix=prefix
+        )
+
+
 def _best_checkpoint_callback(monitor: str, mode: str) -> pl.callbacks.ModelCheckpoint:
-    # Replace '/' in monitor name to avoid creating subdirectories
+    # Replace '/' in monitor name to avoid creating subdirectories;
+    # _AutoTimmModelCheckpoint maps the monitored key to safe_monitor during
+    # filename formatting so the real metric value is formatted.
     safe_monitor = monitor.replace("/", "_")
-    return pl.callbacks.ModelCheckpoint(
+    return _AutoTimmModelCheckpoint(
         monitor=monitor,
         mode=mode,
         save_top_k=1,
         filename=f"best-{{epoch}}-{{{safe_monitor}:.4f}}",
         auto_insert_metric_name=False,
     )
+
+
+def _is_multi_device_or_distributed(
+    devices: list[int] | str | int,
+    strategy: Any,
+) -> bool:
+    """Return True if the trainer config uses multiple devices or a distributed strategy."""
+    import torch
+
+    if isinstance(devices, int) and devices > 1:
+        return True
+    if isinstance(devices, (list, tuple)) and len(devices) > 1:
+        return True
+    if isinstance(devices, str) and devices != "auto":
+        stripped = devices.strip()
+        if stripped == "-1":
+            return torch.cuda.is_available() and torch.cuda.device_count() > 1
+        if "," in stripped:
+            parts = [p for p in stripped.split(",") if p.strip()]
+            if len(parts) > 1:
+                return True
+        elif stripped.isdigit() and int(stripped) > 1:
+            return True
+    if devices == "auto" and torch.cuda.is_available() and torch.cuda.device_count() > 1:
+        return True
+    if strategy is not None and strategy != "auto":
+        if isinstance(strategy, str):
+            s = strategy.lower()
+            if any(
+                tok in s
+                for tok in (
+                    "ddp",
+                    "deepspeed",
+                    "fsdp",
+                    "bagua",
+                    "horovod",
+                    "colossalai",
+                    "xla",
+                )
+            ):
+                return True
+        else:
+            from pytorch_lightning.strategies import SingleDeviceStrategy
+
+            if not isinstance(strategy, SingleDeviceStrategy):
+                return True
+    return False
 
 
 # Module-level flag to ensure watermark is printed only once per session
@@ -284,7 +461,7 @@ class AutoTrainer(pl.Trainer):
         self,
         max_epochs: int = 10,
         accelerator: str = "auto",
-        devices: int | str = "auto",
+        devices: list[int] | str | int = "auto",
         precision: str | int = 32,
         logger: (
             LoggerManager
@@ -296,7 +473,7 @@ class AutoTrainer(pl.Trainer):
         tuner_config: TunerConfig | None | bool = None,
         checkpoint_monitor: str | None = "auto",
         checkpoint_mode: str = "min",
-        callbacks: list[pl.Callback] | None = None,
+        callbacks: list[pl.Callback] | pl.Callback | None = None,
         default_root_dir: str = ".",
         gradient_clip_val: float | None = None,
         accumulate_grad_batches: int = 1,
@@ -304,7 +481,7 @@ class AutoTrainer(pl.Trainer):
         enable_checkpointing: bool = True,
         fast_dev_run: bool | int = False,
         seed: int | None = None,
-        deterministic: bool = False,
+        deterministic: bool | Literal["warn"] = False,
         use_autotimm_seeding: bool = False,
         json_progress: bool = False,
         json_progress_every_n_steps: int = 10,
@@ -318,6 +495,7 @@ class AutoTrainer(pl.Trainer):
         self._seed = seed
         self._deterministic = deterministic
         self._use_autotimm_seeding = use_autotimm_seeding
+        self._explicit_default_root_dir = default_root_dir != "."
 
         if isinstance(logger, LoggerManager):
             resolved_logger = logger.loggers
@@ -329,10 +507,13 @@ class AutoTrainer(pl.Trainer):
         else:
             resolved_logger = logger
 
-        # Copy rather than mutate the caller's list in place — appending
-        # directly to it would silently modify a list the caller may reuse
-        # elsewhere (e.g. across multiple AutoTrainer instances).
-        callbacks = list(callbacks) if callbacks is not None else []
+        # Normalize callbacks without mutating the caller's list in place.
+        if callbacks is None:
+            callbacks = []
+        elif isinstance(callbacks, pl.Callback):
+            callbacks = [callbacks]
+        else:
+            callbacks = list(callbacks)
 
         # With checkpoint_monitor="auto" the metric depends on the task, which
         # is only known in fit(); start from the default and retarget there.
@@ -365,21 +546,48 @@ class AutoTrainer(pl.Trainer):
                 )
             )
 
+        if not any(isinstance(cb, _CompatibilityCheckCallback) for cb in callbacks):
+            callbacks.append(_CompatibilityCheckCallback())
+
         # Configure auto-tuning behavior
         # Disable auto-tuning during fast_dev_run or if explicitly set to False
         if fast_dev_run or tuner_config is False:
             self._tuner_config = None
         elif tuner_config is None or tuner_config is True:
             # Enable auto-tuning by default with sensible defaults.
-            # Batch size finder is only useful on GPU instances where VRAM
-            # probing is meaningful; disable it on CPU / MPS to avoid
-            # unnecessary overhead or failures.
+            # Batch size finder is only useful on single-GPU CUDA runs where
+            # VRAM probing is meaningful; disable it on CPU/MPS or multi-GPU/
+            # distributed setups where Lightning's BatchSizeFinder is unsupported.
             import torch
 
-            has_gpu = torch.cuda.is_available()
-            self._tuner_config = TunerConfig(auto_batch_size=has_gpu)
+            acc = accelerator.lower() if isinstance(accelerator, str) else ""
+            strategy = trainer_kwargs.get("strategy", "auto")
+            use_auto_batch_size = (
+                acc not in ("cpu", "mps")
+                and torch.cuda.is_available()
+                and not _is_multi_device_or_distributed(devices, strategy)
+            )
+            self._tuner_config = TunerConfig(auto_batch_size=use_auto_batch_size)
         elif isinstance(tuner_config, TunerConfig):
-            self._tuner_config = tuner_config
+            strategy = trainer_kwargs.get("strategy", "auto")
+            if tuner_config.auto_batch_size and _is_multi_device_or_distributed(
+                devices, strategy
+            ):
+                import dataclasses
+                import warnings
+
+                warnings.warn(
+                    "TunerConfig(auto_batch_size=True) is not supported with "
+                    "multi-device / distributed training strategies in PyTorch Lightning. "
+                    "Disabling auto_batch_size automatically.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                self._tuner_config = dataclasses.replace(
+                    tuner_config, auto_batch_size=False
+                )
+            else:
+                self._tuner_config = tuner_config
         else:
             raise TypeError(
                 f"tuner_config must be a TunerConfig, None, True, or False, "
@@ -404,6 +612,7 @@ class AutoTrainer(pl.Trainer):
             val_check_interval=val_check_interval,
             enable_checkpointing=enable_checkpointing,
             fast_dev_run=fast_dev_run,
+            deterministic=deterministic,
             **trainer_kwargs,
         )
 
@@ -414,12 +623,13 @@ class AutoTrainer(pl.Trainer):
         val_dataloaders: Any = None,
         datamodule: pl.LightningDataModule | None = None,
         ckpt_path: str | None = None,
+        weights_only: bool | None = None,
     ) -> None:
         """Fit the model, optionally running LR/batch size tuning first.
 
         If ``tuner_config`` was provided with ``auto_lr=True`` or
         ``auto_batch_size=True``, the respective tuning will run before
-        training begins.
+        training begins (skipped when resuming from ``ckpt_path``).
 
         Parameters:
             model: The LightningModule to train.
@@ -427,24 +637,43 @@ class AutoTrainer(pl.Trainer):
             val_dataloaders: Validation dataloaders (if not using datamodule).
             datamodule: A LightningDataModule instance.
             ckpt_path: Path to checkpoint for resuming training.
+            weights_only: Passed through to ``pl.Trainer.fit`` when set.
         """
         # Ensure fork-based multiprocessing on macOS to avoid spawn guard issues
         _ensure_safe_multiprocessing()
         self._resolve_auto_checkpoint(model)
 
+        if datamodule is not None:
+            validate_compatibility(model, datamodule)
+            if (
+                getattr(datamodule, "balanced_sampling", False)
+                and getattr(self, "world_size", 1) > 1
+                and getattr(self._data_connector, "_use_distributed_sampler", True)
+            ):
+                import warnings
+
+                warnings.warn(
+                    "balanced_sampling=True uses a WeightedRandomSampler, which "
+                    "PyTorch Lightning's DistributedSampler replaces under multi-GPU DDP "
+                    "(use_distributed_sampler=True). Pass use_distributed_sampler=False "
+                    "to AutoTrainer or disable balanced_sampling for DDP runs.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
         # Apply seeding at the start of fit() so trainer seed is authoritative
         self._apply_seeding()
 
-        if self._tuner_config is not None and not self._is_tuning:
+        if self._tuner_config is not None and not self._is_tuning and ckpt_path is None:
             self._is_tuning = True
             try:
-                if self._json_progress:
+                if self._json_progress and self.is_global_zero:
                     _emit(
                         {"event": "tuning_started"},
                         log_file=self._json_progress_log_file,
                     )
                 self._run_tuning(model, train_dataloaders, val_dataloaders, datamodule)
-                if self._json_progress:
+                if self._json_progress and self.is_global_zero:
                     _emit(
                         {"event": "tuning_complete"},
                         log_file=self._json_progress_log_file,
@@ -452,21 +681,27 @@ class AutoTrainer(pl.Trainer):
             finally:
                 self._is_tuning = False
 
+        fit_kwargs: dict[str, Any] = {}
+        if weights_only is not None:
+            fit_kwargs["weights_only"] = weights_only
+
         super().fit(
             model,
             train_dataloaders=train_dataloaders,
             val_dataloaders=val_dataloaders,
             datamodule=datamodule,
             ckpt_path=ckpt_path,
+            **fit_kwargs,
         )
 
     def test(
         self,
         model: pl.LightningModule | None = None,
         dataloaders: Any = None,
-        datamodule: pl.LightningDataModule | None = None,
         ckpt_path: str | None = "best",
         verbose: bool = True,
+        datamodule: pl.LightningDataModule | None = None,
+        weights_only: bool | None = None,
     ) -> list[dict[str, float]]:
         """Test the model, logging results to configured loggers (CSV, JSONL, etc.).
 
@@ -479,10 +714,11 @@ class AutoTrainer(pl.Trainer):
             model: The LightningModule to test. If ``None``, uses the
                 model from the last ``fit()`` call.
             dataloaders: Test dataloaders (if not using datamodule).
-            datamodule: A LightningDataModule instance.
             ckpt_path: Path to checkpoint to load for testing.
                 Defaults to ``"best"`` (best checkpoint from training).
             verbose: Whether to print test results.
+            datamodule: A LightningDataModule instance.
+            weights_only: Passed through to ``pl.Trainer.test`` when set.
 
         Returns:
             List of dictionaries containing test metrics.
@@ -493,14 +729,19 @@ class AutoTrainer(pl.Trainer):
         # Resolve ckpt_path="best" robustly — handles both in-process
         # (fit then test) and separate-process (CLI test after fit) scenarios.
         if ckpt_path == "best":
-            ckpt_path = self._resolve_best_ckpt_path()
+            ckpt_path = self._resolve_best_ckpt_path(model=model)
+
+        test_kwargs: dict[str, Any] = {}
+        if weights_only is not None:
+            test_kwargs["weights_only"] = weights_only
 
         return super().test(
             model=model,
             dataloaders=dataloaders,
-            datamodule=datamodule,
             ckpt_path=ckpt_path,
             verbose=verbose,
+            datamodule=datamodule,
+            **test_kwargs,
         )
 
     def _resolve_auto_checkpoint(self, model: Any) -> None:
@@ -509,23 +750,50 @@ class AutoTrainer(pl.Trainer):
         if cb is None or model is None:
             return
         monitor, mode = _checkpoint_monitor_for(model)
+        # Detection/instance models with metrics=None don't log val/map or
+        # val/mask_mAP_map (except YOLOXDetector which computes an internal
+        # val_map). Fall back to train/loss so checkpoints are still saved.
+        if (
+            monitor != "val/loss"
+            and hasattr(model, "val_metrics")
+            and len(model.val_metrics) == 0
+            and not hasattr(model, "val_map")
+        ):
+            import warnings
+
+            warnings.warn(
+                f"{type(model).__name__} has no validation metrics configured, "
+                f"so default checkpoint monitor '{monitor}' will not be logged. "
+                f"Falling back to monitoring 'train/loss' (mode='min'). Pass "
+                f"metrics='default' or explicit MetricConfig to monitor '{monitor}'.",
+                UserWarning,
+                stacklevel=3,
+            )
+            monitor, mode = "train/loss", "min"
         if (cb.monitor, cb.mode) == (monitor, mode):
             return
         replacement = _best_checkpoint_callback(monitor, mode)
         self.callbacks[self.callbacks.index(cb)] = replacement
         self._auto_checkpoint_cb = replacement
 
-    def _resolve_best_ckpt_path(self) -> str | None:
+    def _resolve_best_ckpt_path(
+        self, model: pl.LightningModule | None = None
+    ) -> str | None:
         """Resolve ``ckpt_path="best"`` to an actual file path.
 
-        Handles three scenarios:
+        Handles four scenarios:
         1. A ``ModelCheckpoint`` callback has ``best_model_path`` populated
-           (in-process fit→test) — returns that path directly.
+           (in-process fit→test) — returns ``"best"`` directly.
         2. No ``ModelCheckpoint`` with a monitor is configured — falls back
            to ``None`` (current model weights).
-        3. A ``ModelCheckpoint`` is configured but ``best_model_path`` is empty
-           (separate-process test after fit, e.g. NightFlow CLI) — searches
-           the checkpoint directory on disk for ``best-*.ckpt`` files and
+        3. ``model`` was explicitly passed, ``fit()`` was not run on this
+           trainer (``best_model_path`` is empty), and neither
+           ``ModelCheckpoint.dirpath`` nor ``default_root_dir`` was explicitly
+           configured — returns ``None`` so we do not silently load a stale
+           checkpoint from ``./`` or ``./checkpoints/``.
+        4. A ``ModelCheckpoint`` is configured with an explicit ``dirpath`` or
+           ``default_root_dir`` (separate-process CLI test after fit) —
+           searches that directory on disk for ``best-*.ckpt`` files and
            returns the most recent one.
         """
         from pathlib import Path
@@ -548,10 +816,26 @@ class AutoTrainer(pl.Trainer):
         if ckpt_cb.best_model_path:
             return "best"
 
+        # Avoid silently loading an unrelated stale checkpoint from CWD when
+        # testing a freshly passed model on a trainer that never ran fit() and
+        # has no explicit checkpoint or root directory.
+        if (
+            model is not None
+            and not ckpt_cb.dirpath
+            and not self._explicit_default_root_dir
+        ):
+            logger.warning(
+                'ckpt_path="best" requested on an unfitted trainer with a '
+                "provided model and default root directory. Falling back to "
+                "ckpt_path=None (current model weights) to avoid loading a "
+                "stale checkpoint from the working directory."
+            )
+            return None
+
         # Separate-process: search for checkpoint files on disk
         ckpt_dir = Path(ckpt_cb.dirpath) if ckpt_cb.dirpath else None
 
-        # If dirpath is not set, try the default Lightning checkpoint dir
+        # If dirpath is not set, try the explicit root checkpoint dir
         if ckpt_dir is None:
             root = Path(self.default_root_dir)
             # Check common checkpoint locations
@@ -600,7 +884,11 @@ class AutoTrainer(pl.Trainer):
     def _apply_seeding(self) -> None:
         """Apply seeding based on stored parameters."""
         if self._seed is not None and self._use_autotimm_seeding:
-            seed_everything(self._seed, deterministic=self._deterministic)
+            seed_everything(self._seed, deterministic=bool(self._deterministic))
+            if self._deterministic == "warn":
+                import torch
+
+                torch.use_deterministic_algorithms(True, warn_only=True)
         elif self._seed is not None:
             import pytorch_lightning as pl_seed
 
@@ -610,6 +898,10 @@ class AutoTrainer(pl.Trainer):
 
                 torch.backends.cudnn.deterministic = True
                 torch.backends.cudnn.benchmark = False
+                if self._deterministic == "warn":
+                    torch.use_deterministic_algorithms(True, warn_only=True)
+                else:
+                    torch.use_deterministic_algorithms(True)
         elif self._seed is None and self._deterministic:
             import warnings
 

@@ -17,6 +17,8 @@ While classification interpretation is straightforward, detection and segmentati
 
 ## Object Detection Interpretation
 
+`explain_detection()` natively supports **`ObjectDetector`** (FCOS and YOLOX heads), **`YOLOXDetector`**, and **`InstanceSegmentor`**, automatically resolving the detection backbone target layer and wrapping multi-level detection outputs for gradient computation.
+
 ### Function: `explain_detection()`
 
 ```python
@@ -28,27 +30,25 @@ results = explain_detection(
     image: Union[str, Image.Image, np.ndarray, torch.Tensor],
     method: str = 'gradcam',
     detection_threshold: float = 0.5,
+    bbox: Optional[Tuple[int, int, int, int]] = None,
     target_layer: Optional[Union[str, nn.Module]] = None,
-    bbox: Optional[List[float]] = None,
     colormap: str = 'viridis',
     alpha: float = 0.4,
     save_path: Optional[str] = None,
-    max_detections: int = 10
 ) -> Dict
 ```
 
 **Parameters:**
 
-- `model` (nn.Module): Object detection model (ObjectDetector, YOLOXDetector, etc.)
+- `model` (nn.Module): Detection/instance model (`ObjectDetector`, `YOLOXDetector`, `InstanceSegmentor`, or compatible detector)
 - `image`: Input image
-- `method` (str): Interpretation method ('gradcam', 'gradcam++', 'integrated_gradients')
+- `method` (str): Interpretation method (`'gradcam'` or `'gradcam++'` / `'gradcampp'`)
 - `detection_threshold` (float): Minimum confidence score (default: 0.5)
-- `target_layer` (Optional): Layer for interpretation (None = auto-detect)
-- `bbox` (Optional[List[float]]): Specific bbox to explain [x1, y1, x2, y2] (None = all)
+- `bbox` (Optional[Tuple[int, int, int, int]]): Specific bbox to explain `(x1, y1, x2, y2)` (`None` = all detections)
+- `target_layer` (Optional): Layer for interpretation (`None` = auto-detect)
 - `colormap` (str): Colormap for heatmaps
 - `alpha` (float): Overlay transparency
 - `save_path` (Optional[str]): Path to save visualization
-- `max_detections` (int): Maximum detections to explain (default: 10)
 
 **Returns:**
 - `Dict`: Contains:
@@ -59,12 +59,14 @@ results = explain_detection(
 ### Basic Usage
 
 ```python
-from autotimm import ObjectDetector
+from autotimm import ObjectDetector, YOLOXDetector, InstanceSegmentor
 from autotimm.interpretation import explain_detection
 from PIL import Image
 
-# Load model
-model = ObjectDetector.load_from_checkpoint("detector.ckpt", compile_model=False)
+# Works natively with ObjectDetector, YOLOXDetector, and InstanceSegmentor
+model = ObjectDetector.load_from_checkpoint("detector.ckpt")
+# model = YOLOXDetector.load_from_checkpoint("yolox.ckpt")
+# model = InstanceSegmentor.load_from_checkpoint("instance.ckpt")
 
 # Load image
 image = Image.open("street.jpg")

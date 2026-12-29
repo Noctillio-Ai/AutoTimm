@@ -1,37 +1,38 @@
-"""Explore available timm backbones and transform presets.
+"""Explore available backbones, YOLOX models, optimizers, schedulers, and transform presets.
 
 This example demonstrates:
-- Listing available backbones by architecture family
-- Filtering by pretrained availability
-- Inspecting model properties (parameters, features)
-- Comparing different model configurations
-- Discovering available transform presets
+- Listing timm backbones with ``list_backbones()`` and source tagging (``with_source=True``)
+- Discovering Hugging Face Hub models with ``list_hf_hub_backbones()`` and ``get_model_source()``
+- Listing native YOLOX models with ``list_yolox_models()``
+- Inspecting backbone properties and ``BackboneConfig`` options
+- Discovering available optimizers, LR schedulers, and transform presets
 
 Usage:
-    python examples/backbone_discovery.py
+    python examples/logging_inference/backbone_discovery.py
 """
 
-import autotimm as at  # recommended alias
-from autotimm import BackboneConfig, list_transform_presets
+from __future__ import annotations
+
+import autotimm as at
+from autotimm import (
+    BackboneConfig,
+    get_model_source,
+    list_hf_hub_backbones,
+    list_optimizers,
+    list_schedulers,
+    list_transform_presets,
+    list_yolox_models,
+)
 
 
 def main():
     print("=" * 70)
-    print("AutoTimm Backbone Discovery")
+    print("AutoTimm Backbone & Component Discovery")
     print("=" * 70)
 
-    # ========================================================================
-    # List all available backbones
-    # ========================================================================
+    # 1. Architecture families in timm
     all_models = at.list_backbones()
-    print(f"\nTotal available backbones: {len(all_models)}")
-
-    # ========================================================================
-    # Filter by architecture family
-    # ========================================================================
-    print("\n" + "-" * 70)
-    print("Architecture Families")
-    print("-" * 70)
+    print(f"\nTotal available timm backbones: {len(all_models)}")
 
     families = {
         "ResNet": "resnet*",
@@ -39,165 +40,88 @@ def main():
         "Vision Transformer": "vit_*",
         "ConvNeXt": "convnext*",
         "MobileNet": "*mobilenet*",
-        "RegNet": "regnet*",
-        "DenseNet": "densenet*",
         "Swin Transformer": "swin_*",
         "MaxViT": "maxvit*",
-        "CoAtNet": "coatnet*",
     }
-
+    print("\nArchitecture Families:")
     for name, pattern in families.items():
-        models = at.list_backbones(pattern)
-        pretrained = at.list_backbones(pattern, pretrained_only=True)
-        print(f"{name:.<30} {len(models):>5} total, {len(pretrained):>5} pretrained")
+        total = len(at.list_backbones(pattern))
+        pretrained = len(at.list_backbones(pattern, pretrained_only=True))
+        print(f"  {name:.<28} {total:>5} total, {pretrained:>5} pretrained")
 
-    # ========================================================================
-    # Show sample models for each family
-    # ========================================================================
-    print("\n" + "-" * 70)
-    print("Sample Models by Family")
-    print("-" * 70)
+    # 2. Source detection (timm vs Hugging Face Hub, including timm/ shorthand)
+    print("\nModel Source Detection:")
+    for model_id in (
+        "resnet50",
+        "hf-hub:timm/resnet50.a1_in1k",
+        "timm/convnext_tiny.fb_in22k",
+    ):
+        print(f"  {model_id:<35} -> {get_model_source(model_id).value}")
 
-    for name, pattern in list(families.items())[:4]:  # First 4 families
-        models = at.list_backbones(pattern, pretrained_only=True)
-        print(f"\n{name}:")
-        for m in models[:5]:
-            print(f"  - {m}")
-        if len(models) > 5:
-            print(f"  ... and {len(models) - 5} more")
+    # Optional: query HF Hub (requires network access and huggingface_hub)
+    try:
+        hf_sample = list_hf_hub_backbones(model_name="convnext", limit=3, with_source=True)
+        print("\nSample HF Hub ConvNeXt models:")
+        for name, source in hf_sample:
+            print(f"  - {name} [{source.value}]")
+    except Exception as exc:
+        print(f"\nSkipped HF Hub lookup ({exc})")
 
-    # ========================================================================
-    # Inspect specific backbones
-    # ========================================================================
-    print("\n" + "-" * 70)
-    print("Model Inspection")
-    print("-" * 70)
+    # 3. Native YOLOX detection models
+    print("\nBuilt-in YOLOX Models:")
+    for yolox_name in list_yolox_models():
+        print(f"  - {yolox_name}")
 
-    models_to_inspect = [
+    # 4. Inspect backbone parameter counts and feature dimensions (no weight download)
+    print("\nBackbone Architecture Comparison (pretrained=False for fast local inspection):")
+    print(f"  {'Model':<32} {'Params (M)':>12} {'Features':>10}")
+    print("  " + "-" * 56)
+    for model_name in (
         "resnet18",
         "resnet50",
         "efficientnet_b0",
-        "efficientnet_b3",
-        "vit_base_patch16_224",
-        "convnext_tiny",
-        "swin_tiny_patch4_window7_224",
-    ]
-
-    print(f"\n{'Model':<35} {'Params (M)':>12} {'Features':>10}")
-    print("-" * 60)
-
-    for model_name in models_to_inspect:
-        try:
-            backbone = at.create_backbone(model_name)
-            params = at.count_parameters(backbone, trainable_only=False)
-            print(f"{model_name:<35} {params / 1e6:>12.2f} {backbone.num_features:>10}")
-        except Exception as e:
-            print(f"{model_name:<35} Error: {e}")
-
-    # ========================================================================
-    # Advanced backbone configuration
-    # ========================================================================
-    print("\n" + "-" * 70)
-    print("Advanced Backbone Configuration")
-    print("-" * 70)
-
-    # Standard backbone
-    print("\n1. Standard backbone (pretrained):")
-    backbone = at.create_backbone("resnet50")
-    print(f"   Output features: {backbone.num_features}")
-    print(f"   Total params: {at.count_parameters(backbone):,}")
-
-    # With BackboneConfig for more control
-    print("\n2. BackboneConfig with drop path:")
-    config = BackboneConfig(
-        model_name="vit_base_patch16_224",
-        pretrained=True,
-        drop_path_rate=0.1,  # Stochastic depth
-    )
-    backbone = at.create_backbone(config)
-    print(f"   Model: {config.model_name}")
-    print(f"   Drop path rate: {config.drop_path_rate}")
-    print(f"   Output features: {backbone.num_features}")
-    print(f"   Total params: {at.count_parameters(backbone):,}")
-
-    # With dropout
-    print("\n3. BackboneConfig with dropout:")
-    config = BackboneConfig(
-        model_name="efficientnet_b0",
-        pretrained=True,
-        drop_rate=0.2,  # Classifier dropout
-    )
-    backbone = at.create_backbone(config)
-    print(f"   Model: {config.model_name}")
-    print(f"   Drop rate: {config.drop_rate}")
-    print(f"   Output features: {backbone.num_features}")
-
-    # Without pretrained weights
-    print("\n4. Training from scratch (no pretrained):")
-    config = BackboneConfig(
-        model_name="resnet18",
-        pretrained=False,
-    )
-    backbone = at.create_backbone(config)
-    print(f"   Model: {config.model_name}")
-    print(f"   Pretrained: {config.pretrained}")
-    print(f"   Output features: {backbone.num_features}")
-
-    # ========================================================================
-    # Search for specific model variants
-    # ========================================================================
-    print("\n" + "-" * 70)
-    print("Searching for Model Variants")
-    print("-" * 70)
-
-    # Find all ImageNet-21k pretrained models
-    print("\nImageNet-21k pretrained ViTs:")
-    vit_21k = at.list_backbones("vit_*in21k*", pretrained_only=True)
-    for m in vit_21k[:5]:
-        print(f"  - {m}")
-
-    # Find CLIP models
-    print("\nCLIP models:")
-    clip_models = at.list_backbones("*clip*", pretrained_only=True)
-    for m in clip_models[:5]:
-        print(f"  - {m}")
-
-    # Find models by size
-    print("\nSmall models (good for edge deployment):")
-    small_models = [
         "mobilenetv3_small_100",
-        "efficientnet_lite0",
-        "resnet18",
         "convnext_tiny",
-    ]
-    for model_name in small_models:
-        try:
-            backbone = at.create_backbone(model_name)
-            params = at.count_parameters(backbone)
-            print(f"  - {model_name}: {params / 1e6:.1f}M params")
-        except Exception:
-            pass
+        "vit_tiny_patch16_224",
+    ):
+        backbone = at.create_backbone(
+            BackboneConfig(model_name=model_name, pretrained=False)
+        )
+        params = at.count_parameters(backbone, trainable_only=False)
+        print(f"  {model_name:<32} {params / 1e6:>12.2f} {backbone.num_features:>10}")
 
-    # ========================================================================
-    # Discover Transform Presets
-    # ========================================================================
-    print("\n" + "-" * 70)
-    print("Transform Preset Discovery")
-    print("-" * 70)
+    # 5. BackboneConfig regularization options
+    cfg = BackboneConfig(
+        model_name="vit_tiny_patch16_224",
+        pretrained=False,
+        drop_rate=0.1,
+        drop_path_rate=0.1,
+    )
+    vit_backbone = at.create_backbone(cfg)
+    print(
+        f"\nBackboneConfig example: {cfg.model_name} "
+        f"(features={vit_backbone.num_features}, drop_path_rate={cfg.drop_path_rate})"
+    )
 
-    # List torchvision presets
-    print("\nTorchvision presets:")
+    # 6. Optimizers, schedulers, and transform presets
+    optimizers = list_optimizers()
+    schedulers = list_schedulers()
+    print(
+        f"\nOptimizers available: {len(optimizers['torch'])} torch, "
+        f"{len(optimizers.get('timm', []))} timm"
+    )
+    print(
+        f"Schedulers available: {len(schedulers['torch'])} torch, "
+        f"{len(schedulers.get('timm', []))} timm"
+    )
+
+    print("\nTransform Presets (torchvision):")
     for name, desc in list_transform_presets(backend="torchvision", verbose=True):
         print(f"  {name:.<20} {desc}")
 
-    # List albumentations presets
-    print("\nAlbumentations presets:")
+    print("\nTransform Presets (albumentations):")
     for name, desc in list_transform_presets(backend="albumentations", verbose=True):
         print(f"  {name:.<20} {desc}")
-
-    print("\n" + "=" * 70)
-    print("Done! Use at.list_backbones() and list_transform_presets() to explore.")
-    print("=" * 70)
 
 
 if __name__ == "__main__":

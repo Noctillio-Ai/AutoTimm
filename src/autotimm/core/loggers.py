@@ -92,30 +92,38 @@ class LoggerManager:
         params = config.params
 
         if backend == "tensorboard":
-            from pytorch_lightning.loggers import TensorBoardLogger
-
             self._validate_required_params(params, ["save_dir"], "tensorboard")
-            return TensorBoardLogger(**params)
+            try:
+                from pytorch_lightning.loggers import TensorBoardLogger
+
+                return TensorBoardLogger(**params)
+            except (ImportError, ModuleNotFoundError):
+                raise ImportError(
+                    "TensorBoard logger requires tensorboard. "
+                    "Install with: pip install tensorboard"
+                ) from None
 
         if backend == "mlflow":
+            self._validate_required_params(params, ["experiment_name"], "mlflow")
             try:
                 from pytorch_lightning.loggers import MLFlowLogger
-            except ImportError:
+
+                return MLFlowLogger(**params)
+            except (ImportError, ModuleNotFoundError):
                 raise ImportError(
                     "MLflow logger requires mlflow. Install with: pip install mlflow"
                 ) from None
-            self._validate_required_params(params, ["experiment_name"], "mlflow")
-            return MLFlowLogger(**params)
 
         if backend == "wandb":
+            self._validate_required_params(params, ["project"], "wandb")
             try:
                 from pytorch_lightning.loggers import WandbLogger
-            except ImportError:
+
+                return WandbLogger(**params)
+            except (ImportError, ModuleNotFoundError):
                 raise ImportError(
                     "W&B logger requires wandb. Install with: pip install wandb"
                 ) from None
-            self._validate_required_params(params, ["project"], "wandb")
-            return WandbLogger(**params)
 
         if backend == "csv":
             from pytorch_lightning.loggers import CSVLogger

@@ -10,11 +10,13 @@ Lightning data module for image classification datasets.
 
 `ImageDataModule` is a PyTorch Lightning data module that supports:
 
-- Built-in torchvision datasets (CIFAR10, CIFAR100, MNIST, FashionMNIST)
-- Custom ImageFolder datasets
+- Built-in torchvision datasets (`CIFAR10`, `CIFAR100`, `MNIST`, `FashionMNIST` — grayscale datasets automatically convert to 3-channel RGB for default torchvision and albumentations pipelines)
+- Custom ImageFolder and CSV datasets (with automatic `class_to_idx` propagation across `train_csv` / `val_csv` / `test_csv`)
 - Torchvision and albumentations transform backends
-- Automatic validation splits
-- Balanced sampling for imbalanced datasets
+- Explicit `image_backend` selection (`"auto"`, `"pil"`, or `"opencv"`) independent of `transform_backend`
+- Square `int` and rectangular `(height, width)` `image_size`
+- Consistent `setup(stage="fit")`, `setup(stage="validate")`, `setup(stage="test")`, and `setup(stage=None)`
+- Automatic validation splits and balanced sampling for imbalanced datasets
 
 ## API Reference
 
@@ -54,6 +56,26 @@ data = ImageDataModule(
 data.setup("fit")
 print(f"Classes: {data.num_classes}")
 print(f"Class names: {data.class_names}")
+```
+
+### With Explicit `image_backend` & Rectangular `image_size`
+
+```python
+# Decode with OpenCV while using torchvision transforms + rectangular (H, W) size
+data = ImageDataModule(
+    data_dir="./my_dataset",
+    image_size=(384, 512),
+    transform_backend="torchvision",
+    image_backend="opencv",
+)
+
+# Decode with PIL while using Albumentations transforms
+data = ImageDataModule(
+    data_dir="./my_dataset",
+    transform_backend="albumentations",
+    image_backend="pil",
+    augmentation_preset="strong",
+)
 ```
 
 ### With Albumentations
@@ -178,15 +200,22 @@ model = ImageClassifier(
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `data_dir` | `str \| Path` | `"./data"` | Root directory |
-| `dataset_name` | `str \| None` | `None` | Built-in dataset name |
-| `image_size` | `int` | `224` | Target image size |
+| `dataset_name` | `str \| None` | `None` | Built-in dataset name (`CIFAR10`, `CIFAR100`, `MNIST`, `FashionMNIST`) |
+| `train_csv` | `str \| Path \| None` | `None` | Path to training CSV file (CSV mode) |
+| `val_csv` | `str \| Path \| None` | `None` | Path to validation CSV file (inherits `class_to_idx` from `train_csv`) |
+| `test_csv` | `str \| Path \| None` | `None` | Path to test CSV file (inherits `class_to_idx` from `train_csv`) |
+| `image_dir` | `str \| Path \| None` | `None` | Root directory for CSV image paths (defaults to parent of `train_csv`) |
+| `image_column` | `str \| None` | `None` | CSV column name for image paths |
+| `label_column` | `str \| None` | `None` | CSV column name for class labels |
+| `image_size` | `int \| tuple[int, int]` | `224` | Target image size: square `int` or `(height, width)` tuple |
 | `batch_size` | `int` | `32` | Batch size |
-| `num_workers` | `int` | `4` | Data loading workers |
+| `num_workers` | `int` | `min(os.cpu_count() or 4, 4)` | Data loading workers |
 | `val_split` | `float` | `0.1` | Validation split fraction |
 | `train_transforms` | `Callable \| None` | `None` | Custom train transforms |
 | `eval_transforms` | `Callable \| None` | `None` | Custom eval transforms |
 | `augmentation_preset` | `str \| None` | `None` | Preset name |
-| `transform_backend` | `str` | `"torchvision"` | `"torchvision"` or `"albumentations"` |
+| `transform_backend` | `str` | `"torchvision"` | `"torchvision"` or `"albumentations"` (synchronized with `transform_config.backend` when `transform_config` + `backbone` are provided) |
+| `image_backend` | `str` | `"auto"` | Image decoding backend: `"auto"` (`"pil"` for torchvision, `"opencv"` for albumentations; inherits `transform_config.image_backend` when `transform_config` is set), `"pil"`, or `"opencv"` |
 | `transform_config` | `TransformConfig \| None` | `None` | Unified transform configuration |
 | `backbone` | `str \| nn.Module \| None` | `None` | Backbone for model-specific normalization |
 | `pin_memory` | `bool` | `True` | Pin memory for GPU |
@@ -283,6 +312,18 @@ img002.jpg,dog
 ```
 
 See [CSV Data API](csv_data.md#csvimagedataset) for detailed CSV format specification.
+
+## Image I/O & Size Helpers (`autotimm.data`)
+
+`autotimm.data` also exports shared image loading and size validation helpers used across all datasets and DataModules:
+
+| Symbol | Signature / Value | Description |
+|--------|-------------------|-------------|
+| `VALID_IMAGE_BACKENDS` | `("auto", "pil", "opencv")` | Supported `image_backend` values |
+| `validate_image_backend` | `(image_backend: str) -> str` | Validate and normalize an `image_backend` string |
+| `resolve_image_backend` | `(image_backend: str, transform_backend: str = "torchvision") -> str` | Resolve `"auto"` to `"pil"` or `"opencv"` |
+| `load_image` | `(path: str \| Path, backend: str = "pil", as_numpy: bool = False)` | Decode an RGB image via PIL or OpenCV as a `PIL.Image` or `(H, W, 3)` `np.ndarray` |
+| `normalize_image_size` | `(image_size: int \| tuple[int, int]) -> tuple[int, int]` | Validate and normalize an `int` or `(H, W)` tuple |
 
 ## See Also
 

@@ -40,7 +40,10 @@ from autotimm import ImageClassifier
 from autotimm.interpretation import FeatureVisualizer
 
 model = ImageClassifier(backbone="resnet50", num_classes=10)
-viz = FeatureVisualizer(model)
+
+# Use as a context manager for deterministic hook cleanup
+with FeatureVisualizer(model) as viz:
+    fig = viz.plot_feature_maps(image, layer_name="backbone.layer3", num_features=16)
 ```
 
 ---

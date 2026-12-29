@@ -1,203 +1,131 @@
 ---
-description: Runnable AutoTimm examples for searching, comparing, and inspecting 1000+ pretrained timm backbone architectures.
+description: Runnable AutoTimm examples for discovering timm, HuggingFace Hub, and YOLOX models along with optimizers, schedulers, and transform presets.
 ---
 
-# Backbone Utilities Examples
+# Backbone & Component Discovery Examples
 
-This page demonstrates how to explore and use timm backbones in AutoTimm.
+**Script:** [`examples/logging_inference/backbone_discovery.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/logging_inference/backbone_discovery.py)
+
+Discover and inspect `timm` backbones, HuggingFace Hub models, built-in YOLOX detectors, optimizers, LR schedulers, and transform presets programmatically.
 
 ## Backbone Discovery
 
-Explore available timm backbones and their properties.
+Query `timm` backbones, detect model sources via `get_model_source()`, search HuggingFace Hub via `list_hf_hub_backbones()`, and list native YOLOX variants via `list_yolox_models()`:
 
 ```python
-import autotimm as at  # recommended alias
+import autotimm as at
+from autotimm import (
+    BackboneConfig,
+    get_model_source,
+    list_hf_hub_backbones,
+    list_yolox_models,
+)
 
+# 1. Search timm backbones by glob pattern
+print("Total timm backbones:", len(at.list_backbones()))
+print("Pretrained ConvNeXt:", len(at.list_backbones("convnext*", pretrained_only=True)))
+print("Pretrained Swin:    ", len(at.list_backbones("swin_*", pretrained_only=True)))
 
-def main():
-    # List all backbones
-    all_models = at.list_backbones()
-    print(f"Total models: {len(all_models)}")
+# 2. Identify model source (timm vs Hugging Face Hub, including shorthand 'timm/...')
+for model_id in (
+    "resnet50",
+    "hf-hub:timm/resnet50.a1_in1k",
+    "timm/convnext_tiny.fb_in22k",
+):
+    print(f"{model_id:<35} -> {get_model_source(model_id).value}")
 
-    # Search by pattern
-    resnet = at.list_backbones("*resnet*")
-    print(f"ResNet variants: {len(resnet)}")
+# 3. Search Hugging Face Hub backbones with source tagging
+for name, source in list_hf_hub_backbones(model_name="convnext", limit=5, with_source=True):
+    print(f"  - {name} [{source.value}]")
 
-    efficientnet = at.list_backbones("*efficientnet*", pretrained_only=True)
-    print(f"EfficientNet variants (pretrained): {len(efficientnet)}")
-
-    vit = at.list_backbones("*vit*")
-    print(f"Vision Transformer variants: {len(vit)}")
-
-    # Print some examples
-    print("\nSample ResNet models:")
-    for model in resnet[:5]:
-        print(f"  - {model}")
-
-    # Inspect a backbone
-    backbone = at.create_backbone("resnet50")
-    print(f"\nResNet50 details:")
-    print(f"  Output features: {backbone.num_features}")
-    print(f"  Parameters: {at.count_parameters(backbone):,}")
-
-
-if __name__ == "__main__":
-    main()
+# 4. List native YOLOX detection models
+print("YOLOX models:", list_yolox_models())
 ```
 
 ---
 
-## Popular Backbone Families
+## Backbone Comparison & Inspection
 
-Explore common backbone architectures:
+Inspect parameter counts, output feature dimensions, and `BackboneConfig` regularization options (pass `pretrained=False` for fast local inspection without downloading weights):
 
 ```python
-import autotimm as at  # recommended alias
+import autotimm as at
+from autotimm import BackboneConfig
 
-# ResNet family
-resnets = at.list_backbones("resnet*")
-popular_resnets = ["resnet18", "resnet34", "resnet50", "resnet101", "resnext50_32x4d"]
+models = [
+    "resnet18",
+    "resnet50",
+    "efficientnet_b0",
+    "mobilenetv3_small_100",
+    "convnext_tiny",
+    "vit_tiny_patch16_224",
+]
 
-# EfficientNet family
-efficientnets = at.list_backbones("efficientnet*")
-popular_efficientnets = ["efficientnet_b0", "efficientnet_b3", "efficientnetv2_rw_s"]
+print(f"{'Model':<30} {'Params (M)':>12} {'Features':>10}")
+print("-" * 54)
+for name in models:
+    backbone = at.create_backbone(BackboneConfig(model_name=name, pretrained=False))
+    params = at.count_parameters(backbone, trainable_only=False)
+    print(f"{name:<30} {params / 1e6:>12.2f} {backbone.num_features:>10}")
 
-# Vision Transformers
-vits = at.list_backbones("vit*")
-popular_vits = ["vit_tiny_patch16_224", "vit_base_patch16_224", "vit_large_patch16_224"]
-
-# Swin Transformers
-swins = at.list_backbones("swin*")
-popular_swins = ["swin_tiny_patch4_window7_224", "swin_base_patch4_window7_224"]
-
-# Compare parameters
-for model in popular_resnets[:3]:
-    backbone = at.create_backbone(model)
-    print(f"{model}: {at.count_parameters(backbone):,} params")
+# Configure stochastic depth / dropout with BackboneConfig
+vit_backbone = at.create_backbone(
+    BackboneConfig(
+        model_name="vit_tiny_patch16_224",
+        pretrained=True,
+        drop_rate=0.1,
+        drop_path_rate=0.1,
+    )
+)
 ```
 
 ---
 
-## Backbone Comparison
+## Optimizers, Schedulers & Transform Presets
 
-Compare multiple backbones for your use case.
-
-```python
-import autotimm as at  # recommended alias
-
-
-def compare_backbones(model_names):
-    """Compare multiple backbones."""
-    print(f"{'Model':<40} {'Params':>12} {'Features':>10}")
-    print("-" * 65)
-
-    for name in model_names:
-        backbone = at.create_backbone(name)
-        params = at.count_parameters(backbone)
-        features = backbone.num_features
-        print(f"{name:<40} {params:>12,} {features:>10}")
-
-
-def main():
-    # Compare different ResNet variants
-    print("ResNet Comparison:")
-    compare_backbones([
-        "resnet18",
-        "resnet34",
-        "resnet50",
-        "resnet101",
-    ])
-    
-    print("\nEfficientNet Comparison:")
-    compare_backbones([
-        "efficientnet_b0",
-        "efficientnet_b2",
-        "efficientnet_b4",
-    ])
-    
-    print("\nTransformer Comparison:")
-    compare_backbones([
-        "vit_tiny_patch16_224",
-        "vit_base_patch16_224",
-        "swin_tiny_patch4_window7_224",
-        "swin_base_patch4_window7_224",
-    ])
-
-
-if __name__ == "__main__":
-    main()
-```
-
----
-
-## Backbone Inspection
-
-Inspect backbone architecture and output features:
+Discover every supported PyTorch / `timm` optimizer, LR scheduler, and transform preset:
 
 ```python
-import autotimm as at  # recommended alias
-import torch
+from autotimm import (
+    ImageClassifier,
+    list_optimizers,
+    list_schedulers,
+    list_transform_presets,
+)
 
+optimizers = list_optimizers()
+schedulers = list_schedulers()
+print(f"Optimizers: {len(optimizers['torch'])} torch, {len(optimizers.get('timm', []))} timm")
+print(f"Schedulers: {len(schedulers['torch'])} torch, {len(schedulers.get('timm', []))} timm")
 
-def inspect_backbone(model_name):
-    backbone = at.create_backbone(at.BackboneConfig(model_name=model_name, pretrained=True))
-    print(f"Model: {model_name}")
-    print(f"  Parameters: {at.count_parameters(backbone):,}")
-    print(f"  Output features: {backbone.num_features}")
+# Inspect built-in transform presets
+for backend in ("torchvision", "albumentations"):
+    print(f"\nPresets ({backend}):")
+    for name, desc in list_transform_presets(backend=backend, verbose=True):
+        print(f"  {name:.<20} {desc}")
 
-    dummy_input = torch.randn(1, 3, 224, 224)
-    with torch.inference_mode():
-        output = backbone(dummy_input)
-    print(f"  Output shape: {output.shape}\n")
-
-
-# Inspect various backbones
-for model in ["resnet50", "efficientnet_b3", "vit_base_patch16_224"]:
-    inspect_backbone(model)
-
-# Search for specific models
-mobile_models = at.list_backbones("*mobile*")
-convnext_models = at.list_backbones("*convnext*")
-pretrained_only = at.list_backbones("*efficientnet*", pretrained_only=True)
+# Use discovered names directly in any task module
+model = ImageClassifier(
+    backbone="resnet50",
+    num_classes=10,
+    metrics="default",
+    optimizer="adamw",
+    scheduler="cosine",
+    compile_model="auto",
+)
 ```
 
 ---
 
 ## Backbone Selection Guide
 
-| Use Case | Recommended | Reason |
-|----------|-------------|--------|
+| Use Case | Recommended Backbones | Notes |
+|----------|-----------------------|-------|
 | Quick prototyping | `resnet18`, `resnet34` | Fast, small, reliable |
-| Balanced performance | `resnet50`, `efficientnet_b3` | Good accuracy/speed |
-| Maximum accuracy | `vit_large_patch16_224`, `swin_large` | State-of-the-art |
-| Mobile/Edge | `efficientnet_b0`, `mobilenetv3_small_100` | Efficient inference |
-| Object Detection | `resnet50`, `swin_tiny` | Hierarchical features |
-
----
-
-## Optimizers and Schedulers
-
-Discover available optimizers and schedulers:
-
-```python
-import autotimm as at  # recommended alias
-
-# List all optimizers (PyTorch + timm)
-optimizers = at.list_optimizers()
-
-# List all schedulers
-schedulers = at.list_schedulers()
-
-# Use in model
-model = at.ImageClassifier(
-    backbone="resnet50",
-    num_classes=10,
-    metrics=metrics,
-    optimizer="adamw",
-    scheduler="cosineannealinglr",
-    scheduler_kwargs={"T_max": 50},
-)
-```
+| Balanced performance | `resnet50`, `convnext_tiny`, `efficientnet_b3` | Strong accuracy/speed ratio |
+| Maximum accuracy | `convnext_base`, `vit_large_patch16_224`, `swin_base_patch4_window7_224` | Higher memory, use mixed precision |
+| Mobile / Edge | `mobilenetv3_small_100`, `efficientnet_b0` | Low latency and compact size |
+| Detection / Segmentation | `resnet50`, `convnext_tiny`, `swin_tiny_patch4_window7_224` | 5-stage and 4-stage hierarchical features supported natively |
 
 ---
 
@@ -205,4 +133,5 @@ model = at.ImageClassifier(
 
 ```bash
 python examples/logging_inference/backbone_discovery.py
+python examples/computer_vision/explore_yolox_models.py
 ```

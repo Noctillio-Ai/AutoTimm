@@ -2,14 +2,16 @@
 
 This example demonstrates:
 - Training on multiple GPUs using DDP (Distributed Data Parallel)
-- Configuring accelerator and devices
-- Using different distributed strategies
-- Scaling batch size for multi-GPU training
-- MetricManager for metric configuration
+- Configuring ``accelerator`` and ``devices`` (including explicit GPU lists like ``devices=[0, 1]``)
+- Gradient accumulation and mixed precision (``bf16-mixed`` / ``16-mixed``)
+- Concise default metrics via ``metrics="default"``, ``compile_model="auto"``,
+  and ``model.summary()``
 
 Usage:
-    python examples/multi_gpu_training.py
+    python examples/data_training/multi_gpu_training.py
 """
+
+import torch
 
 from autotimm import (
     AutoTrainer,
@@ -17,13 +19,11 @@ from autotimm import (
     ImageDataModule,
     LoggerConfig,
     LoggingConfig,
-    MetricConfig,
-    MetricManager,
 )
 
 
 def main():
-    # Data - adjust batch_size for multi-GPU
+    # Data - adjust per-GPU batch_size for multi-GPU
     # Effective batch size = batch_size * num_gpus * accumulate_grad_batches
     data = ImageDataModule(
         data_dir="./data",
@@ -33,52 +33,30 @@ def main():
         num_workers=4,  # Per-GPU workers
     )
 
-    # Configure metrics
-    metric_configs = [
-        MetricConfig(
-            name="accuracy",
-            backend="torchmetrics",
-            metric_class="Accuracy",
-            params={"task": "multiclass"},
-            stages=["train", "val", "test"],
-            prog_bar=True,
-        ),
-        MetricConfig(
-            name="f1",
-            backend="torchmetrics",
-            metric_class="F1Score",
-            params={"task": "multiclass", "average": "macro"},
-            stages=["val", "test"],
-        ),
-    ]
-
-    # Create MetricManager
-    metric_manager = MetricManager(configs=metric_configs, num_classes=10)
-
-    # Model
+    # Model with metrics="default" (Accuracy + macro F1) and compile_model="auto"
     model = ImageClassifier(
         backbone="resnet50",
         num_classes=10,
-        metrics=metric_manager,
+        metrics="default",
         logging_config=LoggingConfig(
             log_learning_rate=True,
             log_gradient_norm=True,
         ),
-        lr=1e-3,  # Base learning rate - may need to scale with num_gpus
+        lr=1e-3,  # Base learning rate -- consider scaling with world size
         scheduler="cosine",
         label_smoothing=0.1,
+        compile_model="auto",
     )
 
+    print(model.summary()["formatted"])
+
     # ========================================================================
-    # Option 1: Automatic GPU detection (recommended)
+    # Option 1: Automatic accelerator & device detection (recommended)
     # ========================================================================
-    print("=" * 60)
+    print("\n" + "=" * 60)
     print("Option 1: Automatic GPU detection")
     print("=" * 60)
 
-    # accelerator="auto" and devices="auto" will:
-    # - Use GPU if available, else CPU
-    # - Use all available GPUs
     trainer_auto = AutoTrainer(
         max_epochs=10,
         accelerator="auto",
@@ -89,143 +67,54 @@ def main():
         checkpoint_monitor="val/accuracy",
         checkpoint_mode="max",
     )
-
     print(f"  Accelerator: {trainer_auto.accelerator}")
     print(f"  Devices: {trainer_auto.num_devices}")
 
     # ========================================================================
-    # Option 2: Specify number of GPUs
+    # Option 2: Explicit GPU selection (devices=[0, 1]), DDP, & accumulation
     # ========================================================================
     print("\n" + "=" * 60)
-    print("Option 2: Specify number of GPUs")
+    print("Option 2: Multi-GPU recipes (requires >= 2 CUDA GPUs)")
     print("=" * 60)
 
-    # Use 2 specific GPUs
-    trainer_2gpu = AutoTrainer(
-        max_epochs=10,
-        accelerator="gpu",
-        devices=2,  # Use 2 GPUs
-        logger=[
-            LoggerConfig(backend="tensorboard", params={"save_dir": "logs/2gpu"}),
-        ],
-        checkpoint_monitor="val/accuracy",
-        checkpoint_mode="max",
-    )
-
-    # Use specific GPU indices
-    # trainer_specific = AutoTrainer(
-    #     accelerator="gpu",
-    #     devices=[0, 2],  # Use GPU 0 and GPU 2
-    # )
+    if torch.cuda.is_available() and torch.cuda.device_count() >= 2:
+        # Select specific GPUs by index (e.g. devices=[0, 1]) with DDP
+        trainer_2gpu = AutoTrainer(
+            max_epochs=10,
+            accelerator="gpu",
+            devices=[0, 1],
+            strategy="ddp",
+            precision="bf16-mixed",  # Use "16-mixed" on pre-Ampere GPUs
+            accumulate_grad_batches=4,  # Effective batch size = 64 * 2 * 4 = 512
+            gradient_clip_val=1.0,
+            logger=[
+                LoggerConfig(backend="tensorboard", params={"save_dir": "logs/2gpu"}),
+            ],
+            checkpoint_monitor="val/accuracy",
+            checkpoint_mode="max",
+        )
+        print(f"  Configured 2-GPU DDP trainer on devices={trainer_2gpu.device_ids}")
+    else:
+        print(
+            "  Skipped live multi-GPU instantiation (< 2 CUDA GPUs available).\n"
+            "  On a multi-GPU node, use:\n"
+            "    AutoTrainer(\n"
+            "        max_epochs=10,\n"
+            "        accelerator='gpu',\n"
+            "        devices=[0, 1],       # Or devices=2 / devices='auto'\n"
+            "        strategy='ddp',       # Or 'fsdp' / 'deepspeed_stage_2'\n"
+            "        precision='bf16-mixed',\n"
+            "        accumulate_grad_batches=4,\n"
+            "    )"
+        )
 
     # ========================================================================
-    # Option 3: Different distributed strategies
+    # Run training with automatic device selection
     # ========================================================================
     print("\n" + "=" * 60)
-    print("Option 3: Distributed strategies")
+    print("Running training with automatic device detection...")
     print("=" * 60)
 
-    # DDP (Distributed Data Parallel) - default for multi-GPU
-    trainer_ddp = AutoTrainer(
-        max_epochs=10,
-        accelerator="gpu",
-        devices="auto",
-        strategy="ddp",  # Default for multi-GPU
-        logger=[
-            LoggerConfig(backend="tensorboard", params={"save_dir": "logs/ddp"}),
-        ],
-        checkpoint_monitor="val/accuracy",
-        checkpoint_mode="max",
-    )
-
-    # DDP with find_unused_parameters (for models with unused params)
-    # trainer_ddp_unused = AutoTrainer(
-    #     accelerator="gpu",
-    #     devices="auto",
-    #     strategy="ddp_find_unused_parameters_true",
-    # )
-
-    # DeepSpeed (if installed) - for very large models
-    # trainer_deepspeed = AutoTrainer(
-    #     accelerator="gpu",
-    #     devices="auto",
-    #     strategy="deepspeed_stage_2",
-    #     precision="16-mixed",
-    # )
-
-    # FSDP (Fully Sharded Data Parallel) - for very large models
-    # trainer_fsdp = AutoTrainer(
-    #     accelerator="gpu",
-    #     devices="auto",
-    #     strategy="fsdp",
-    #     precision="16-mixed",
-    # )
-
-    # ========================================================================
-    # Option 4: Gradient accumulation for larger effective batch size
-    # ========================================================================
-    print("\n" + "=" * 60)
-    print("Option 4: Gradient accumulation")
-    print("=" * 60)
-
-    # Effective batch size = 64 * 2 GPUs * 4 accumulation = 512
-    trainer_accum = AutoTrainer(
-        max_epochs=10,
-        accelerator="gpu",
-        devices=2,
-        accumulate_grad_batches=4,  # Accumulate gradients over 4 batches
-        gradient_clip_val=1.0,
-        precision="bf16-mixed",  # Use mixed precision for memory efficiency
-        logger=[
-            LoggerConfig(backend="tensorboard", params={"save_dir": "logs/accum"}),
-        ],
-        checkpoint_monitor="val/accuracy",
-        checkpoint_mode="max",
-    )
-
-    print("  Per-GPU batch size: 64")
-    print("  Number of GPUs: 2")
-    print("  Gradient accumulation: 4")
-    print(f"  Effective batch size: {64 * 2 * 4}")
-
-    # ========================================================================
-    # Option 5: Mixed precision training
-    # ========================================================================
-    print("\n" + "=" * 60)
-    print("Option 5: Mixed precision options")
-    print("=" * 60)
-
-    # BF16 mixed precision (recommended for Ampere+ GPUs)
-    trainer_bf16 = AutoTrainer(
-        max_epochs=10,
-        accelerator="gpu",
-        devices="auto",
-        precision="bf16-mixed",
-        logger=False,
-        enable_checkpointing=False,
-    )
-
-    # FP16 mixed precision (for older GPUs)
-    trainer_fp16 = AutoTrainer(
-        max_epochs=10,
-        accelerator="gpu",
-        devices="auto",
-        precision="16-mixed",
-        logger=False,
-        enable_checkpointing=False,
-    )
-
-    print("  BF16: Best for Ampere+ GPUs (A100, RTX 30xx, RTX 40xx)")
-    print("  FP16: Compatible with older GPUs (V100, RTX 20xx)")
-
-    # ========================================================================
-    # Run training (uncomment to run)
-    # ========================================================================
-    print("\n" + "=" * 60)
-    print("Running multi-GPU training...")
-    print("=" * 60)
-
-    # Use automatic detection for actual training
     trainer_auto.fit(model, datamodule=data)
     trainer_auto.test(model, datamodule=data)
 

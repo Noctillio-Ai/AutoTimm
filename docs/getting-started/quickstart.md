@@ -44,20 +44,23 @@ from autotimm import (
 
 ### 2. Set Up Data
 
-AutoTimm supports built-in datasets (CIFAR10, CIFAR100, MNIST, FashionMNIST) and custom folder-based datasets.
+AutoTimm supports built-in datasets (`CIFAR10`, `CIFAR100`, `MNIST`, `FashionMNIST` — grayscale datasets are automatically converted to RGB for default torchvision pipelines), custom folder-based datasets, and CSV datasets. `image_size` accepts either a square `int` or a rectangular `(height, width)` tuple, and `image_backend` lets you explicitly choose `"auto"`, `"pil"`, or `"opencv"` decoding.
 
 ```python
 data = ImageDataModule(
     data_dir="./data",
     dataset_name="CIFAR10",  # Downloads automatically
-    image_size=224,
+    image_size=224,          # Or rectangular (height, width), e.g. (224, 320)
     batch_size=64,
+    image_backend="auto",    # "auto", "pil", or "opencv"
 )
 ```
 
-### 3. Define Metrics with MetricManager
+### 3. Define Metrics (Default Preset or Explicit MetricConfig)
 
-AutoTimm requires explicit metric configuration using `MetricConfig` and `MetricManager`:
+For quick setups, pass `metrics="default"` directly to any task model to automatically enable sensible task metrics (Accuracy + macro F1 for classification, mAP for detection, mIoU for semantic segmentation, and mask mAP for instance segmentation).
+
+When you want custom metrics or programmatic access, configure them explicitly using `MetricConfig` and `MetricManager`:
 
 ```python
 metric_configs = [
@@ -90,25 +93,34 @@ Choose from 1000+ timm backbones:
 model = ImageClassifier(
     backbone="resnet18",
     num_classes=10,
-    metrics=metric_manager,
+    metrics=metric_manager,  # Or simply metrics="default"
     lr=1e-3,
+    compile_model="auto",    # Compiles where supported; skips silently on MPS/Windows
 )
+
+# Inspect parameter counts and verify output shapes with a dry run
+print(model.summary()["formatted"])
 ```
 
-!!! tip "torch.compile Enabled by Default"
-    AutoTimm automatically applies `torch.compile()` (PyTorch 2.0+) to all models for faster training and inference. To disable: `compile_model=False`. For custom options: `compile_kwargs={"mode": "reduce-overhead"}`.
+!!! tip "torch.compile and Portable Checkpoints"
+    AutoTimm supports `compile_model=True` (default), `compile_model="auto"` (silently skips on unsupported platforms like MPS/Windows or on compile errors), and `compile_model=False`. Checkpoints saved from compiled models automatically strip `_orig_mod.` prefixes and adapt keys on load, so they transfer cleanly across platforms.
 
 ### 5. Train
+
+`AutoTrainer.fit()` automatically runs `validate_compatibility(model, datamodule)` to catch `num_classes` or `ignore_index` mismatches before training starts:
 
 ```python
 trainer = AutoTrainer(max_epochs=10)
 trainer.fit(model, datamodule=data)
 ```
 
-### 6. Evaluate
+### 6. Evaluate & Predict
 
 ```python
 trainer.test(model, datamodule=data)
+
+# Run inference directly on a path, PIL Image, numpy array, tensor, or list
+probs = model.predict("cat.jpg", return_probs=True)
 ```
 
 ## Complete Example
@@ -469,8 +481,8 @@ def main():
         backbone="resnet50",  # Try: swin_tiny, efficientnet_b3, etc.
         num_classes=19,  # Cityscapes has 19 classes
         head_type="deeplabv3plus",  # or "fcn"
-        loss_type="combined",  # CE + Dice
-        metrics=metric_configs,
+        loss_fn="combined",  # CE + Dice
+        metrics=metric_configs,  # Or metrics="default"
         lr=1e-4,
     )
 
@@ -569,40 +581,30 @@ if __name__ == "__main__":
 
 See [Instance Segmentation Guide](../user-guide/models/instance-segmentation.md) for more details.
 
-## Inference with Preprocessing
+## Inference with `model.predict()` and Preprocessing
 
-AutoTimm models can preprocess raw images using model-specific normalization:
+All AutoTimm task models (`ImageClassifier`, `ObjectDetector`, `YOLOXDetector`, `SemanticSegmentor`, `InstanceSegmentor`) accept `PIL.Image`, `np.ndarray`, file paths (`str` / `Path`), lists of images, or `torch.Tensor` directly in `model.predict()`:
 
 ```python
-from autotimm import ImageClassifier, TransformConfig, MetricConfig
+from autotimm import ImageClassifier, TransformConfig
 from PIL import Image
 
-# Create model with TransformConfig
+# Create model with TransformConfig for exact pretrained normalization
 model = ImageClassifier(
     backbone="resnet50",
     num_classes=10,
-    metrics=[
-        MetricConfig(
-            name="accuracy",
-            backend="torchmetrics",
-            metric_class="Accuracy",
-            params={"task": "multiclass"},
-            stages=["val"],
-        ),
-    ],
-    transform_config=TransformConfig(),  # Enable preprocessing
+    metrics="default",
+    transform_config=TransformConfig(),  # Enable model-specific preprocessing
 )
 
-# Preprocess raw images for inference
-image = Image.open("test.jpg")
-tensor = model.preprocess(image)  # Uses model's pretrained normalization
+# Direct prediction on file path, PIL Image, numpy array, or list
+probs = model.predict("test.jpg", return_probs=True)
+predicted_class = probs.argmax(dim=1).item()
+print(f"Predicted class: {predicted_class}")
 
-# Run inference
-model.eval()
-with torch.inference_mode():
-    predictions = model(tensor).softmax(dim=1)
-    predicted_class = predictions.argmax(dim=1).item()
-    print(f"Predicted class: {predicted_class}")
+# Or preprocess explicitly when calling model(tensor)
+image = Image.open("test.jpg")
+tensor = model.preprocess(image)  # Returns (1, 3, 224, 224)
 ```
 
 ### Shared Config for Training and Inference

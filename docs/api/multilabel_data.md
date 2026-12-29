@@ -8,7 +8,7 @@ Lightning data module for multi-label image classification from CSV files.
 
 ## Overview
 
-`MultiLabelImageDataModule` loads multi-label datasets where each image can belong to multiple classes. It reads CSV files with binary label columns and pairs with `ImageClassifier(multi_label=True)`.
+`MultiLabelImageDataModule` loads multi-label datasets where each image can belong to multiple classes. It reads CSV files with binary label columns (propagating `label_names` consistently from `train_csv` to `val_csv` and `test_csv`, including in standalone `setup("validate")` / `setup("test")` calls), supports square or rectangular `image_size` and explicit `image_backend` (`"auto"`, `"pil"`, `"opencv"`), and pairs with `ImageClassifier(multi_label=True)`.
 
 Also provides `MultiLabelImageDataset` for custom data loading.
 
@@ -53,6 +53,28 @@ data = MultiLabelImageDataModule(
     train_csv="train.csv",
     image_dir="./images",
     val_split=0.2,
+)
+```
+
+### With Explicit `image_backend` & Rectangular `image_size`
+
+```python
+# OpenCV decoding with torchvision transforms
+data = MultiLabelImageDataModule(
+    train_csv="train.csv",
+    image_dir="./images",
+    image_size=(384, 512),
+    transform_backend="torchvision",
+    image_backend="opencv",
+)
+
+# PIL decoding with Albumentations transforms
+data = MultiLabelImageDataModule(
+    train_csv="train.csv",
+    image_dir="./images",
+    transform_backend="albumentations",
+    image_backend="pil",
+    augmentation_preset="strong",
 )
 ```
 
@@ -122,14 +144,15 @@ trainer.fit(model, datamodule=data)
 | `test_csv` | `str \| Path \| None` | `None` | Test CSV |
 | `label_columns` | `list[str] \| None` | `None` | Label columns (auto-detected) |
 | `image_column` | `str \| None` | `None` | Image column (first column) |
-| `image_size` | `int` | `224` | Target image size |
+| `image_size` | `int \| tuple[int, int]` | `224` | Target image size: square `int` or `(height, width)` tuple |
 | `batch_size` | `int` | `32` | Batch size |
-| `num_workers` | `int` | `4` | Data loading workers |
+| `num_workers` | `int` | `min(os.cpu_count() or 4, 4)` | Data loading workers |
 | `val_split` | `float` | `0.1` | Validation split fraction |
 | `train_transforms` | `Callable \| None` | `None` | Custom train transforms |
 | `eval_transforms` | `Callable \| None` | `None` | Custom eval transforms |
 | `augmentation_preset` | `str \| None` | `None` | Preset name |
-| `transform_backend` | `str` | `"torchvision"` | `"torchvision"` or `"albumentations"` |
+| `transform_backend` | `str` | `"torchvision"` | `"torchvision"` or `"albumentations"` (synchronized with `transform_config.backend` when `transform_config` + `backbone` are provided) |
+| `image_backend` | `str` | `"auto"` | Image decoding backend: `"auto"` (`"pil"` for torchvision, `"opencv"` for albumentations; inherits `transform_config.image_backend`), `"pil"`, or `"opencv"` |
 | `transform_config` | `TransformConfig \| None` | `None` | Transform configuration |
 | `backbone` | `str \| nn.Module \| None` | `None` | Backbone for model normalization |
 | `pin_memory` | `bool` | `True` | Pin memory for GPU |

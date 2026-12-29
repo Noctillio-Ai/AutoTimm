@@ -1,13 +1,21 @@
-"""Train with MLflow experiment tracking.
+"""DEPRECATED: Train with MLflow experiment tracking.
 
-This example demonstrates:
-- MLflow integration for experiment tracking
-- Training on CIFAR-100 with ResNet-50
-- Top-k accuracy metrics
-- MetricManager for metric configuration
+.. deprecated::
+    This example is superseded by ``examples/logging_inference/multiple_loggers.py``,
+    which demonstrates TensorBoard, MLflow, Weights & Biases, and CSV loggers
+    together using the current AutoTimm API.
 """
 
-from autotimm import (
+import warnings
+
+warnings.warn(
+    "examples/deprecated/mlflow_tracking.py is deprecated; "
+    "use examples/logging_inference/multiple_loggers.py instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
+
+from autotimm import (  # noqa: E402
     AutoTrainer,
     ImageClassifier,
     ImageDataModule,

@@ -1,14 +1,27 @@
-"""
-Performance Optimization Demo
+"""[DEPRECATED] Performance Optimization Demo for model interpretation.
 
-Demonstrates performance optimization techniques for model interpretations:
-- Caching for faster repeated explanations
-- Batch processing for multiple images
-- Performance profiling to identify bottlenecks
-- Model optimization for inference
+.. deprecated::
+    This script was misplaced under ``examples/data_training/`` and overlaps
+    with the interpretation optimization walkthrough in
+    ``examples/interpretation/comprehensive_interpretation_tutorial.ipynb``
+    (covering ``ExplanationCache``, ``BatchProcessor``, ``PerformanceProfiler``,
+    and ``optimize_for_inference``). For training-time performance optimization
+    (``compile_model="auto"``, mixed precision, auto-tuning, multi-GPU), see
+    ``examples/data_training/auto_tuning.py`` and
+    ``examples/data_training/multi_gpu_training.py``.
 """
 
 import time
+import warnings
+
+warnings.warn(
+    "examples/deprecated/performance_optimization_demo.py is deprecated; "
+    "use examples/interpretation/comprehensive_interpretation_tutorial.ipynb "
+    "for interpretation optimization or examples/data_training/auto_tuning.py "
+    "and multi_gpu_training.py for training optimization instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 import numpy as np
 import torch

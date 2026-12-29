@@ -1,21 +1,25 @@
-"""Example: Advanced Usage of Hugging Face Hub Models.
+"""DEPRECATED: Advanced Usage of Hugging Face Hub Models.
 
-This example demonstrates advanced patterns for using HF Hub models including:
-- Transfer learning from different pretraining datasets
-- Comparing model families and architectures
-- Custom model configurations
-- Model ensembling
-- Production deployment considerations
-
-Usage:
-    python examples/hf_hub_advanced.py
+.. deprecated::
+    This example is superseded by ``examples/huggingface/huggingface_hub_models.py``
+    and ``examples/huggingface/hf_transfer_learning.py``.
 """
 
 from __future__ import annotations
 
-import torch
+import warnings
 
-import autotimm as at  # recommended alias
+warnings.warn(
+    "examples/deprecated/hf_hub_advanced.py is deprecated; "
+    "use examples/huggingface/huggingface_hub_models.py or "
+    "examples/huggingface/hf_transfer_learning.py instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
+
+import torch  # noqa: E402
+
+import autotimm as at  # noqa: E402  # recommended alias
 
 
 def explore_pretraining_datasets():

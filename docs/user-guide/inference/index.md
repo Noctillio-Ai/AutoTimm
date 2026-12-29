@@ -56,85 +56,73 @@ graph LR
 
 ## Quick Start
 
+All AutoTimm task models expose a unified `model.predict()` method that accepts a file path (`str` / `Path`), `PIL.Image`, `np.ndarray`, `torch.Tensor`, or a list of images directly. It runs in temporary eval + inference mode without mutating `model.training`. Checkpoints also automatically embed `class_names`, `image_size`, and `data_config` at training start and adapt `torch.compile` (`_orig_mod.`) weights seamlessly on load.
+
 ### Classification
 
 ```python
 import autotimm as at  # recommended alias
-from autotimm import ImageClassifier, MetricConfig, TransformConfig
-import torch
-from PIL import Image
 
-metrics = [MetricConfig(name="accuracy", backend="torchmetrics",
-                        metric_class="Accuracy", params={"task": "multiclass"},
-                        stages=["val"])]
-model = ImageClassifier.load_from_checkpoint(
-    "checkpoint.ckpt",
-    backbone="resnet50",
-    num_classes=10,
-    compile_model=False,                 # skip compilation for inference
-    metrics=metrics,                     # not saved in checkpoint
-    transform_config=TransformConfig(),  # not saved in checkpoint
-)
-model.eval()
+model = at.ImageClassifier.load_from_checkpoint("checkpoint.ckpt")
 
-image = Image.open("test.jpg").convert("RGB")
-with torch.inference_mode():
-    logits = model(model.preprocess(image))
-    predicted_class = logits.argmax(dim=1).item()
+# Direct inference from path, PIL Image, numpy array, tensor, or list
+probs = model.predict("test.jpg", return_probs=True)  # shape: [1, num_classes]
+predicted_class = probs.argmax(dim=1).item()
 ```
 
 ### Multi-Label Classification
 
 ```python
-from autotimm import ImageClassifier, MetricConfig, TransformConfig
-import torch
-from PIL import Image
+import autotimm as at
 
-model = ImageClassifier.load_from_checkpoint(
-    "multilabel.ckpt",
-    backbone="resnet50",
-    num_classes=4,
-    multi_label=True,
-    threshold=0.5,
-    compile_model=False,                 # skip compilation for inference
-    transform_config=TransformConfig(),  # not saved in checkpoint
-)
-model.eval()
+model = at.ImageClassifier.load_from_checkpoint("multilabel.ckpt")
 
-image = Image.open("test.jpg").convert("RGB")
-with torch.inference_mode():
-    logits = model(model.preprocess(image))
-    probs = logits.sigmoid().squeeze(0)        # per-label probabilities
-    predicted = (probs > 0.5).nonzero().squeeze(-1).tolist()
+# return_probs=True applies sigmoid automatically for multi_label=True
+probs = model.predict("test.jpg", return_probs=True).squeeze(0)
+predicted = (probs > 0.5).nonzero().squeeze(-1).tolist()
 ```
 
 ### Object Detection
 
 ```python
-from autotimm import ObjectDetector, MetricConfig, TransformConfig
+import autotimm as at
 
-model = ObjectDetector.load_from_checkpoint(
-    "detector.ckpt",
-    backbone="resnet50",
-    num_classes=80,
-    compile_model=False,                                # skip compilation for inference
-    transform_config=TransformConfig(image_size=640),   # not saved in checkpoint
-)
-model.eval()
+model = at.ObjectDetector.load_from_checkpoint("detector.ckpt")
 
-with torch.inference_mode():
-    detections = model.predict_step(model.preprocess(image), batch_idx=0)
+# Returns list[dict] with 'boxes', 'scores', 'labels' per image
+detections = model.predict("test.jpg")
+```
+
+### Semantic & Instance Segmentation
+
+```python
+import autotimm as at
+
+# Semantic segmentation (upsamples mask/logits back to input resolution)
+seg_model = at.SemanticSegmentor.load_from_checkpoint("segmentor.ckpt")
+mask = seg_model.predict("street.jpg")  # [1, H, W] class indices
+
+# Instance segmentation
+inst_model = at.InstanceSegmentor.load_from_checkpoint("instance.ckpt")
+instances = inst_model.predict("street.jpg")  # list[dict] with boxes, scores, labels, masks
 ```
 
 ### Model Export
 
 ```python
-# TorchScript
-traced = torch.jit.trace(model, torch.randn(1, 3, 224, 224))
-traced.save("model.pt")
+import torch
+import autotimm as at
 
-# ONNX
-torch.onnx.export(model, torch.randn(1, 3, 224, 224), "model.onnx")
+example = torch.randn(1, 3, 224, 224)
+
+# TorchScript (embeds metadata in _extra_files["autotimm_metadata.json"])
+at.export_to_torchscript(model, "model.pt", example_input=example)
+
+# ONNX (embeds metadata in metadata_props["autotimm_metadata"])
+at.export_to_onnx(model, "model.onnx", example_input=example)
+
+# Inspect embedded metadata from either format
+meta = at.load_export_metadata("model.onnx")
 ```
 
 ---

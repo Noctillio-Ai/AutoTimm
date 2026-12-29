@@ -1,75 +1,101 @@
-"""Demonstrate model inference and prediction.
+"""Demonstrate image classification inference (with and without metrics).
 
 This example demonstrates:
-- Loading a trained model from checkpoint
-- Running inference on single images
-- Running batch predictions
-- Exporting predictions to file
+- Inference-only model creation with ``metrics=None`` (no metric setup required)
+- Quick training setup with ``metrics="default"``
+- Inspecting model architecture and shapes with ``model.summary()``
+- Direct raw-image inference via ``model.predict(image_or_path, return_probs=True)``
+- Portable checkpoint loading via ``ImageClassifier.load_from_checkpoint()``
+  (works even if the checkpoint was trained with ``torch.compile``)
+- Batch prediction with ``trainer.predict()`` and CSV export
 
 Usage:
-    python examples/inference.py
+    python examples/logging_inference/inference.py
 """
+
+from __future__ import annotations
+
+import csv
+import tempfile
+from pathlib import Path
 
 import torch
 from PIL import Image
-from torchvision import transforms
 
 from autotimm import (
     AutoTrainer,
     ImageClassifier,
     ImageDataModule,
-    MetricConfig,
+    TransformConfig,
 )
 
+CIFAR10_CLASSES = [
+    "airplane",
+    "automobile",
+    "bird",
+    "cat",
+    "deer",
+    "dog",
+    "frog",
+    "horse",
+    "ship",
+    "truck",
+]
 
-def get_transforms(image_size: int = 224):
-    """Get inference transforms."""
-    return transforms.Compose(
-        [
-            transforms.Resize((image_size, image_size)),
-            transforms.ToTensor(),
-            transforms.Normalize(
-                mean=[0.485, 0.456, 0.406],
-                std=[0.229, 0.224, 0.225],
-            ),
-        ]
+
+def example_inference_without_metrics():
+    """Run inference-only classification with metrics=None and raw images."""
+    print("=" * 60)
+    print("Part 1: Inference-Only Model (metrics=None)")
+    print("=" * 60)
+
+    # No metrics needed for inference-only deployment; TransformConfig enables
+    # direct raw-image / file-path prediction using backbone-native normalization.
+    model = ImageClassifier(
+        backbone="resnet18",
+        num_classes=len(CIFAR10_CLASSES),
+        metrics=None,
+        transform_config=TransformConfig(use_timm_config=True, image_size=224),
+        compile_model="auto",
     )
+
+    # Inspect model architecture, parameter counts, and I/O shapes
+    print(model.summary()["formatted"])
+    print(f"Metrics attached: {model._metric_manager is not None}")
+
+    # Direct prediction on a PIL Image, file path, or list of images
+    with tempfile.TemporaryDirectory() as tmpdir:
+        sample_path = Path(tmpdir) / "sample.jpg"
+        Image.new("RGB", (320, 240), color=(180, 90, 40)).save(sample_path)
+
+        # Single image path -> probabilities [1, num_classes]
+        probs = model.predict(sample_path, return_probs=True)
+        conf, pred_idx = probs[0].max(dim=-1)
+        print(
+            f"\nSingle path prediction: {CIFAR10_CLASSES[pred_idx.item()]} "
+            f"(confidence={conf.item():.4f})"
+        )
+
+        # List of PIL Images -> batched probabilities [B, num_classes]
+        pil_batch = [
+            Image.new("RGB", (224, 224), color="red"),
+            Image.new("RGB", (224, 224), color="blue"),
+        ]
+        batch_probs = model.predict(pil_batch, return_probs=True)
+        print(f"PIL batch predictions shape: {tuple(batch_probs.shape)}")
+        print(f"Predicted indices:           {batch_probs.argmax(dim=-1).tolist()}")
 
 
 def predict_single_image(
     model: ImageClassifier,
-    image_path: str,
+    image_or_path: str | Path | Image.Image,
     class_names: list[str],
-    image_size: int = 224,
 ) -> tuple[str, float, dict[str, float]]:
-    """Predict class for a single image.
-
-    Returns:
-        Tuple of (predicted_class, confidence, all_probabilities)
-    """
-    model.eval()
-    transform = get_transforms(image_size)
-
-    # Load and transform image
-    image = Image.open(image_path).convert("RGB")
-    input_tensor = transform(image).unsqueeze(0)  # Add batch dimension
-
-    # Move to same device as model
-    device = next(model.parameters()).device
-    input_tensor = input_tensor.to(device)
-
-    # Get predictions
-    with torch.inference_mode():
-        logits = model(input_tensor)
-        probs = torch.softmax(logits, dim=-1)
-
-    # Get top prediction
+    """Predict class and probabilities for a single raw image or file path."""
+    probs = model.predict(image_or_path, return_probs=True)[0].cpu()
     confidence, pred_idx = probs.max(dim=-1)
     predicted_class = class_names[pred_idx.item()]
-
-    # Get all probabilities
-    all_probs = {name: probs[0, i].item() for i, name in enumerate(class_names)}
-
+    all_probs = {name: probs[i].item() for i, name in enumerate(class_names)}
     return predicted_class, confidence.item(), all_probs
 
 
@@ -77,41 +103,24 @@ def predict_batch(
     model: ImageClassifier,
     dataloader,
 ) -> tuple[list[int], list[float]]:
-    """Run batch prediction on a dataloader.
+    """Run batch prediction over a dataloader."""
+    all_preds: list[int] = []
+    all_confs: list[float] = []
 
-    Returns:
-        Tuple of (predictions, probabilities)
-    """
-    model.eval()
-    device = next(model.parameters()).device
+    for batch in dataloader:
+        images = batch[0] if isinstance(batch, (tuple, list)) else batch
+        probs = model.predict(images, return_probs=True)
+        confidences, preds = probs.max(dim=-1)
+        all_preds.extend(preds.cpu().tolist())
+        all_confs.extend(confidences.cpu().tolist())
 
-    all_preds = []
-    all_probs = []
-
-    with torch.inference_mode():
-        for batch in dataloader:
-            if isinstance(batch, (tuple, list)):
-                images = batch[0]
-            else:
-                images = batch
-
-            images = images.to(device)
-            logits = model(images)
-            probs = torch.softmax(logits, dim=-1)
-
-            confidences, preds = probs.max(dim=-1)
-            all_preds.extend(preds.cpu().tolist())
-            all_probs.extend(confidences.cpu().tolist())
-
-    return all_preds, all_probs
+    return all_preds, all_confs
 
 
-def main():
-    # ========================================================================
-    # Part 1: Train a model (or load from checkpoint)
-    # ========================================================================
-    print("=" * 60)
-    print("Training a model...")
+def example_train_and_batch_inference():
+    """Train briefly with metrics='default', then run batch inference & export."""
+    print("\n" + "=" * 60)
+    print("Part 2: Train with metrics='default' & Run Batch Inference")
     print("=" * 60)
 
     data = ImageDataModule(
@@ -121,122 +130,59 @@ def main():
         batch_size=64,
         num_workers=4,
     )
-    data.setup("fit")
-
-    metrics = [
-        MetricConfig(
-            name="accuracy",
-            backend="torchmetrics",
-            metric_class="Accuracy",
-            params={"task": "multiclass"},
-            stages=["train", "val", "test"],
-            prog_bar=True,
-        ),
-    ]
 
     model = ImageClassifier(
         backbone="resnet18",
-        num_classes=10,
-        metrics=metrics,
+        num_classes=len(CIFAR10_CLASSES),
+        metrics="default",  # Sensible defaults: Accuracy + macro F1Score
+        transform_config=TransformConfig(use_timm_config=True, image_size=224),
         lr=1e-3,
         scheduler="cosine",
+        compile_model="auto",
     )
 
     trainer = AutoTrainer(
-        max_epochs=2,  # Short training for demo
+        max_epochs=2,
         accelerator="auto",
         logger=False,
         enable_checkpointing=False,
+        tuner_config=False,
     )
-
     trainer.fit(model, datamodule=data)
 
-    # ========================================================================
-    # Part 2: Load from checkpoint (if you have a saved model)
-    # ========================================================================
-    # model = ImageClassifier.load_from_checkpoint(
-    #     "path/to/checkpoint.ckpt",
-    #     backbone="resnet18",
-    #     num_classes=10,
-    #     metrics=metrics,
-    # )
+    # Portable checkpoint loading: no need to pass compile_model=False or
+    # re-specify backbone/num_classes!
+    # model = ImageClassifier.load_from_checkpoint("path/to/checkpoint.ckpt")
 
-    # ========================================================================
-    # Part 3: Run inference
-    # ========================================================================
-    print("\n" + "=" * 60)
-    print("Running inference...")
-    print("=" * 60)
-
-    # CIFAR-10 class names
-    class_names = [
-        "airplane",
-        "automobile",
-        "bird",
-        "cat",
-        "deer",
-        "dog",
-        "frog",
-        "horse",
-        "ship",
-        "truck",
-    ]
-
-    # Move model to device
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = model.to(device)
-
-    # Option A: Using trainer.predict() with dataloader
-    print("\nBatch prediction using trainer.predict():")
+    # Option A: Batch inference via trainer.predict()
     data.setup("test")
     predictions = trainer.predict(model, datamodule=data)
-
-    # predictions is a list of batches, each batch is a tensor of probabilities
     all_probs = torch.cat(predictions, dim=0)
-    print(f"  Total samples: {len(all_probs)}")
-    print(f"  Predictions shape: {all_probs.shape}")
+    confidences, _ = all_probs.max(dim=-1)
+    print(f"trainer.predict() shape: {tuple(all_probs.shape)}")
+    print(f"Mean confidence:         {confidences.mean():.4f}")
 
-    # Get top-1 predictions
-    confidences, _pred_indices = all_probs.max(dim=-1)
-    print(f"  Mean confidence: {confidences.mean():.4f}")
-
-    # Option B: Manual batch prediction
-    print("\nManual batch prediction:")
+    # Option B: Direct model.predict() over test dataloader
     preds, probs = predict_batch(model, data.test_dataloader())
-    print(f"  Total predictions: {len(preds)}")
-    print(f"  First 10 predictions: {preds[:10]}")
-    print(f"  First 10 confidences: {[f'{p:.3f}' for p in probs[:10]]}")
 
-    # Option C: Single image prediction (if you have an image file)
-    # print("\nSingle image prediction:")
-    # pred_class, conf, all_probs = predict_single_image(
-    #     model, "path/to/image.jpg", class_names
-    # )
-    # print(f"  Predicted: {pred_class} (confidence: {conf:.4f})")
-
-    # ========================================================================
-    # Part 4: Export predictions
-    # ========================================================================
-    print("\n" + "=" * 60)
-    print("Exporting predictions...")
-    print("=" * 60)
-
-    # Save predictions to CSV
-    import csv
-
+    # Export predictions to CSV
     output_file = "predictions.csv"
     with open(output_file, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["index", "predicted_class", "predicted_idx", "confidence"])
         for i, (pred_idx, conf) in enumerate(zip(preds, probs)):
-            writer.writerow([i, class_names[pred_idx], pred_idx, f"{conf:.4f}"])
+            writer.writerow([i, CIFAR10_CLASSES[pred_idx], pred_idx, f"{conf:.4f}"])
 
     print(f"Predictions saved to: {output_file}")
-
-    # Show sample predictions
-    print("\nSample predictions:")
     for i in range(min(5, len(preds))):
-        print(f"  Sample {i}: {class_names[preds[i]]} (confidence: {probs[i]:.4f})")
+        print(f"  Sample {i}: {CIFAR10_CLASSES[preds[i]]} (confidence={probs[i]:.4f})")
+
+
+def main():
+    example_inference_without_metrics()
+
+    # Uncomment to run full CIFAR-10 training + batch inference demo:
+    # example_train_and_batch_inference()
 
 
 if __name__ == "__main__":

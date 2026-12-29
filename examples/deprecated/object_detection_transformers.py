@@ -1,11 +1,22 @@
-"""Transformer-based object detection with vision transformer backbones.
+"""[DEPRECATED] Transformer-based object detection with vision transformer backbones.
 
-This example demonstrates:
-- Using Vision Transformers (ViT, Swin, DeiT) as detection backbones
-- FCOS-style anchor-free detection with transformer features
-- Configuration tips for transformer-based detectors
-- Performance vs accuracy trade-offs across different transformers
+.. deprecated::
+    This script is superseded by native 4-stage hierarchical backbone support
+    (e.g., ``swin_tiny_patch4_window7_224``, ``convnext_tiny``) and
+    ``freeze_backbone`` / ``unfreeze_backbone()`` in
+    ``examples/computer_vision/object_detection_coco.py``.
 """
+
+import warnings
+
+warnings.warn(
+    "examples/deprecated/object_detection_transformers.py is deprecated; "
+    "use examples/computer_vision/object_detection_coco.py with 4-stage "
+    "backbones such as ObjectDetector(backbone='swin_tiny_patch4_window7_224') "
+    "or ObjectDetector(backbone='convnext_tiny') instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 from autotimm import (
     AutoTrainer,

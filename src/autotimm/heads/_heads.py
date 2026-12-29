@@ -116,10 +116,13 @@ class FPN(nn.Module):
             for output_conv, lateral in zip(self.output_convs, laterals)
         ]
 
-        # Add extra levels from the last output
+        # Add extra levels from the last output (apply ReLU only between
+        # intermediate extra levels, e.g. P6 -> relu -> P7, not on returned features).
         last_feat = outputs[-1]
-        for extra_conv in self.extra_convs:
-            last_feat = F.relu(extra_conv(last_feat))
+        for idx, extra_conv in enumerate(self.extra_convs):
+            if idx > 0:
+                last_feat = F.relu(last_feat)
+            last_feat = extra_conv(last_feat)
             outputs.append(last_feat)
 
         return outputs
@@ -164,7 +167,10 @@ def _decode_ltrb(logits: torch.Tensor, stride: float) -> torch.Tensor:
     linear output starts near 0 px and can go negative, so neither learns
     pixel-scale box targets.
     """
-    return torch.exp(logits.clamp(max=_MAX_REG_LOGIT)) * stride
+    max_logit = _MAX_REG_LOGIT
+    if logits.dtype == torch.float16:
+        max_logit = min(max_logit, math.log(65000.0 / max(float(stride), 1.0)))
+    return torch.exp(logits.clamp(max=max_logit)) * stride
 
 
 class DetectionHead(nn.Module):
@@ -229,7 +235,9 @@ class DetectionHead(nn.Module):
         self.centerness_pred = nn.Conv2d(in_channels, 1, kernel_size=3, padding=1)
 
         # Per-level learnable scales for regression
-        self.scales = nn.ModuleList([ScaleModule(1.0) for _ in range(5)])
+        self.scales = nn.ModuleList(
+            [ScaleModule(1.0) for _ in range(len(self.strides))]
+        )
 
         self._init_weights(prior_prob)
 
@@ -299,9 +307,10 @@ class DetectionHead(nn.Module):
         reg_feat = self.reg_convs(feat)
 
         cls_out = self.cls_pred(cls_feat)
+        stride = self._stride(scale_idx)
         scale_idx = min(scale_idx, len(self.scales) - 1)
         reg_out = _decode_ltrb(
-            self.scales[scale_idx](self.reg_pred(reg_feat)), self._stride(scale_idx)
+            self.scales[scale_idx](self.reg_pred(reg_feat)), stride
         )
         centerness_out = self.centerness_pred(reg_feat)
 
@@ -396,9 +405,27 @@ class ASPP(nn.Module):
         # Apply all branches
         x1 = self.conv1x1(x)
         x_atrous = [conv(x) for conv in self.atrous_convs]
-        x_global = F.interpolate(
-            self.global_pool(x), size=size, mode="bilinear", align_corners=False
-        )
+        if self.training and x.shape[0] == 1:
+            # AdaptiveAvgPool2d(1) collapses spatial dims to 1x1, so BatchNorm2d
+            # in training mode would raise on batch_size=1. Use running stats
+            # while keeping state_dict keys and gradient flow intact.
+            g = self.global_pool[0](x)
+            g = self.global_pool[1](g)
+            bn = self.global_pool[2]
+            g = F.batch_norm(
+                g,
+                bn.running_mean,
+                bn.running_var,
+                bn.weight,
+                bn.bias,
+                training=False,
+                momentum=bn.momentum,
+                eps=bn.eps,
+            )
+            g = self.global_pool[3](g)
+        else:
+            g = self.global_pool(x)
+        x_global = F.interpolate(g, size=size, mode="bilinear", align_corners=False)
 
         # Concatenate all branches
         x = torch.cat([x1] + x_atrous + [x_global], dim=1)
@@ -644,6 +671,13 @@ class MaskHead(nn.Module):
         x = self.convs(roi_features)
         x = F.relu(self.deconv(x))
         x = self.mask_pred(x)
+        if x.shape[-2:] != (self.mask_size, self.mask_size):
+            x = F.interpolate(
+                x,
+                size=(self.mask_size, self.mask_size),
+                mode="bilinear",
+                align_corners=False,
+            )
         return x
 
 
@@ -700,17 +734,13 @@ class YOLOXHead(nn.Module):
         self.use_depthwise = use_depthwise
         self.strides = tuple(strides)
 
-        # Select activation function
-        if activation == "silu":
-            act_fn = nn.SiLU(inplace=True)
-        elif activation == "relu":
-            act_fn = nn.ReLU(inplace=True)
-        else:
+        # Validate activation function
+        if activation not in ("silu", "relu"):
             raise ValueError(f"Unsupported activation: {activation}")
 
         # Stem conv to process FPN features
         self.stem_conv = self._make_conv_block(
-            in_channels, in_channels, use_group_norm, num_groups, act_fn
+            in_channels, in_channels, use_group_norm, num_groups, activation
         )
 
         # Decoupled classification branch
@@ -718,7 +748,7 @@ class YOLOXHead(nn.Module):
         for _ in range(num_convs):
             cls_convs.append(
                 self._make_conv_block(
-                    in_channels, in_channels, use_group_norm, num_groups, act_fn
+                    in_channels, in_channels, use_group_norm, num_groups, activation
                 )
             )
         self.cls_convs = nn.Sequential(*cls_convs)
@@ -728,7 +758,7 @@ class YOLOXHead(nn.Module):
         for _ in range(num_convs):
             reg_convs.append(
                 self._make_conv_block(
-                    in_channels, in_channels, use_group_norm, num_groups, act_fn
+                    in_channels, in_channels, use_group_norm, num_groups, activation
                 )
             )
         self.reg_convs = nn.Sequential(*reg_convs)
@@ -738,7 +768,9 @@ class YOLOXHead(nn.Module):
         self.reg_pred = nn.Conv2d(in_channels, 4, kernel_size=1)
 
         # Per-level learnable scales for regression
-        self.scales = nn.ModuleList([ScaleModule(1.0) for _ in range(5)])
+        self.scales = nn.ModuleList(
+            [ScaleModule(1.0) for _ in range(len(self.strides))]
+        )
 
         self._init_weights(prior_prob)
 
@@ -748,7 +780,7 @@ class YOLOXHead(nn.Module):
         out_channels: int,
         use_group_norm: bool,
         num_groups: int,
-        act_fn: nn.Module,
+        activation: str,
     ) -> nn.Sequential:
         """Create a convolutional block with optional depthwise conv, norm, and activation."""
         layers = []
@@ -776,7 +808,12 @@ class YOLOXHead(nn.Module):
         if use_group_norm:
             layers.append(nn.GroupNorm(num_groups, out_channels))
 
-        layers.append(act_fn)
+        if activation == "silu":
+            layers.append(nn.SiLU(inplace=True))
+        elif activation == "relu":
+            layers.append(nn.ReLU(inplace=True))
+        else:
+            raise ValueError(f"Unsupported activation: {activation}")
 
         return nn.Sequential(*layers)
 

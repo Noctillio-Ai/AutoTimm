@@ -1,150 +1,153 @@
 ---
-description: Runnable AutoTimm examples for exporting, optimizing, and deploying HuggingFace Hub vision models to TorchScript and ONNX.
+description: Runnable AutoTimm examples for exporting, validating, quantizing, and serving HuggingFace Hub vision models with ONNX, TorchScript, TensorRT, and FastAPI.
 ---
 
 # Model Deployment & Export
 
-Export and optimize HuggingFace Hub models for production deployment across platforms.
+**Script:** [`examples/huggingface/hf_deployment.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/huggingface/hf_deployment.py)
 
-## Overview
+Export HuggingFace Hub models using AutoTimm's native export utilities (`export_to_onnx`, `export_to_torchscript`, `load_export_metadata`, `validate_onnx_export`), apply dynamic INT8 quantization, convert to TensorRT, and serve predictions via FastAPI.
 
-Comprehensive guide to deploying models from development to production, covering ONNX export, quantization, TorchScript, optimization techniques, and serving infrastructure.
+## Native ONNX & TorchScript Export with Embedded Metadata
 
-## What This Example Covers
-
-- **ONNX export** - Cross-platform model format
-- **Dynamic quantization** - 2-4x smaller, 1.5-2x faster
-- **TorchScript** - PyTorch production format
-- **Inference optimization** - torch.compile, batching
-- **FastAPI serving** - REST API example
-- **Deployment checklist** - Production best practices
-
-## Export Formats
-
-### ONNX (Recommended for Production)
+AutoTimm's export helpers automatically unwrap `torch.compile` (`_orig_mod`) wrappers, embed preprocessing metadata from `TransformConfig` (readable via `load_export_metadata()`), and validate numerical parity:
 
 ```python
-import autotimm as at  # recommended alias
 import torch
+
+from autotimm import (
+    ImageClassifier,
+    TransformConfig,
+    export_to_onnx,
+    export_to_torchscript,
+    load_export_metadata,
+    load_onnx,
+    load_torchscript,
+    validate_onnx_export,
+    validate_torchscript_export,
+)
+
+# Shorthand "timm/..." is normalized automatically; export unwraps compile_model="auto"
+model = ImageClassifier(
+    backbone="timm/mobilenetv3_small_100.lamb_in1k",
+    num_classes=10,
+    transform_config=TransformConfig(use_timm_config=True),
+    compile_model="auto",
+).eval()
+
+dummy_input = torch.randn(1, 3, 224, 224)
+
+# 1. ONNX export + metadata + validation (requires: pip install onnx onnxruntime onnxscript)
+export_to_onnx(model, "mobilenet_v3.onnx", dummy_input)
+onnx_meta = load_export_metadata("mobilenet_v3.onnx")
+assert validate_onnx_export(model, "mobilenet_v3.onnx", dummy_input, rtol=1e-4, atol=1e-4)
+
+session = load_onnx("mobilenet_v3.onnx")
+input_name = session.get_inputs()[0].name
+outputs = session.run(None, {input_name: dummy_input.numpy()})
+
+# 2. TorchScript export + metadata + validation
+scripted = export_to_torchscript(model, "mobilenet_v3.pt", dummy_input, optimize=True)
+ts_meta = load_export_metadata("mobilenet_v3.pt")
+assert validate_torchscript_export(model, scripted, dummy_input, rtol=1e-4, atol=1e-4)
+
+loaded = load_torchscript("mobilenet_v3.pt")
+with torch.inference_mode():
+    out = loaded(dummy_input)
+```
+
+---
+
+## Dynamic INT8 Quantization (CPU)
+
+Quantization operates on eager modules (`compile_model=False`):
+
+```python
+import torch
+from torch import nn
 from autotimm import ImageClassifier
 
 model = ImageClassifier(
-    backbone="hf-hub:timm/mobilenetv3_small_100.lamb_in1k",
+    backbone="hf-hub:timm/resnet18.a1_in1k",
     num_classes=10,
-)
-model.eval()
+    compile_model=False,
+).eval()
 
-# Export to ONNX
-dummy_input = torch.randn(1, 3, 224, 224)
-torch.onnx.export(
+quantized_model = torch.quantization.quantize_dynamic(
     model,
-    dummy_input,
-    "model.onnx",
-    input_names=["input"],
-    output_names=["output"],
-    dynamic_axes={"input": {0: "batch_size"}, "output": {0: "batch_size"}},
-    opset_version=14,
-)
-```
-
-**Benefits**:
-
-- Cross-platform (C++, C#, Java, JavaScript)
-- Hardware acceleration (TensorRT, OpenVINO, CoreML)
-- Framework-independent
-- Mature ecosystem
-
-### TorchScript (PyTorch Production)
-
-```python
-# Method 1: Tracing (recommended)
-traced_model = torch.jit.trace(model, dummy_input)
-traced_model.save("model_traced.pt")
-
-# Method 2: Scripting (more general)
-scripted_model = torch.jit.script(model)
-scripted_model.save("model_scripted.pt")
-```
-
-**Benefits**:
-
-- No Python dependency
-- C++ deployment
-- PyTorch Mobile
-- Optimized execution
-
-## Optimization Techniques
-
-### Dynamic Quantization
-
-```python
-import torch.quantization as quantization
-
-# Apply INT8 quantization
-quantized_model = quantization.quantize_dynamic(
-    model,
-    {nn.Linear, nn.Conv2d},
+    {nn.Linear},
     dtype=torch.qint8,
 )
-
-# Results: 2-4x smaller, 1.5-2x faster on CPU
 ```
 
-### Inference Optimization
+---
 
-```python
-# 1. Disable gradients (2x faster)
-model.eval()
-with torch.inference_mode():
-    output = model(image)
+## Unified CLI Export & TensorRT Conversion
 
-# 2. torch.compile (1.5-2x faster, PyTorch 2.0+)
-compiled_model = torch.compile(model, mode="reduce-overhead")
+Export any `.ckpt` checkpoint from the command line or build an FP16 TensorRT engine from a dynamic-batch ONNX file:
 
-# 3. Batch processing (higher throughput)
-batch_input = torch.randn(16, 3, 224, 224)
-outputs = model(batch_input)
+```bash
+# Export Lightning checkpoint to ONNX or TorchScript
+autotimm export-onnx --checkpoint best.ckpt --output model.onnx --input-size 224
+autotimm export-jit  --checkpoint best.ckpt --output model.pt   --input-size 224
+
+# Convert dynamic-batch ONNX to TensorRT engine
+autotimm-flow tensorrt-convert \
+    --onnx model.onnx \
+    --output model.engine \
+    --max-batch-size 8 \
+    --fp16
 ```
 
-## FastAPI Serving
+---
+
+## FastAPI Serving with `model.predict()`
+
+With `TransformConfig(use_timm_config=True)`, `model.predict(image, return_probs=True)` handles preprocessing directly on PIL Images — no manual transform boilerplate needed:
 
 ```python
-from fastapi import FastAPI, File, UploadFile
-import torch
-from PIL import Image
 import io
+import torch
+from fastapi import FastAPI, File, UploadFile
+from fastapi.responses import JSONResponse
+from PIL import Image
 
-app = FastAPI()
+from autotimm import ImageClassifier, TransformConfig
 
-# Load model once at startup
+app = FastAPI(title="AutoTimm HF Hub API")
+
 model = ImageClassifier(
     backbone="hf-hub:timm/mobilenetv3_small_100.lamb_in1k",
     num_classes=1000,
-)
-model.eval()
+    transform_config=TransformConfig(use_timm_config=True),
+    compile_model="auto",
+).eval()
+
 
 @app.post("/predict")
 async def predict(file: UploadFile = File(...)):
-    # Read and preprocess image
-    image_bytes = await file.read()
-    image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-    tensor = transform(image).unsqueeze(0)
-
-    # Predict
-    with torch.inference_mode():
-        output = model(tensor)
-        probs = torch.softmax(output, dim=1)
-        top5_prob, top5_idx = torch.topk(probs, 5)
-
-    results = [
-        {"class": int(idx), "probability": float(prob)}
-        for prob, idx in zip(top5_prob[0], top5_idx[0])
-    ]
-
-    return {"predictions": results}
+    image = Image.open(io.BytesIO(await file.read())).convert("RGB")
+    probs = model.predict(image, return_probs=True)[0]
+    top5_prob, top5_idx = torch.topk(probs, 5)
+    return JSONResponse({
+        "predictions": [
+            {"class": int(idx), "probability": float(prob)}
+            for prob, idx in zip(top5_prob, top5_idx)
+        ]
+    })
 
 # Run: uvicorn server:app --host 0.0.0.0 --port 8000
 ```
+
+---
+
+## Target Platform Matrix
+
+| Target | Recommended Format | Key Optimizations |
+|--------|--------------------|-------------------|
+| **Cloud GPU** | ONNX + TensorRT / PyTorch | FP16 / BF16, dynamic batching, `compile_model="auto"` |
+| **Cloud CPU** | ONNX Runtime / TorchScript | INT8 dynamic quantization, small batching |
+| **Edge / Mobile** | ONNX / CoreML / TFLite | INT8/FP16, MobileNetV3 / EfficientNet-Lite backbones |
 
 ## Run the Example
 
@@ -152,110 +155,10 @@ async def predict(file: UploadFile = File(...)):
 python examples/huggingface/hf_deployment.py
 ```
 
-## Deployment Patterns
-
-### Cloud/Server (GPU)
-- **Format**: ONNX + TensorRT or PyTorch
-- **Optimization**: FP16, batch processing
-- **Serving**: FastAPI + Gunicorn + NGINX
-- **Performance**: 50-200 images/sec per GPU
-
-### Cloud/Server (CPU)
-- **Format**: ONNX or TorchScript
-- **Optimization**: INT8 quantization, batching
-- **Serving**: FastAPI + Gunicorn
-- **Performance**: 5-20 images/sec per core
-
-### Edge Device (Raspberry Pi)
-- **Format**: TFLite or ONNX
-- **Optimization**: INT8, small models
-- **Models**: MobileNet, EfficientNet-Lite
-- **Performance**: 1-5 images/sec
-
-### Mobile (iOS/Android)
-- **Format**: CoreML (iOS) or TFLite (Android)
-- **Optimization**: INT8/FP16
-- **Models**: MobileNetV3, EfficientNet-Lite
-- **Performance**: 10-30 images/sec
-
-## Production Checklist
-
-### Model Optimization
-- [ ] Export to ONNX for cross-platform
-- [ ] Apply quantization for CPU (2-4x speedup)
-- [ ] Use TorchScript for PyTorch serving
-- [ ] Profile and identify bottlenecks
-
-### Inference Optimization
-- [ ] Always use `torch.inference_mode()` or `model.eval()`
-- [ ] Use `torch.compile()` if PyTorch 2.0+
-- [ ] Implement request batching
-- [ ] Test on target hardware
-
-### Serving Infrastructure
-- [ ] Use FastAPI/Flask for REST API
-- [ ] Implement request batching
-- [ ] Add caching for common requests
-- [ ] Set up load balancing
-
-### Monitoring & Testing
-- [ ] Monitor latency (p50, p95, p99)
-- [ ] Track accuracy on production data
-- [ ] Implement A/B testing
-- [ ] Set up alerts for degradation
-
-## Benchmarks
-
-### Model Size Comparison
-```
-Original (FP32):     45 MB
-Quantized (INT8):    12 MB  (3.75x smaller)
-Pruned + Quantized:   8 MB  (5.6x smaller)
-```
-
-### Inference Speed
-```
-FP32 (CPU):          50 ms/image
-INT8 (CPU):          25 ms/image  (2x faster)
-FP16 (GPU):           5 ms/image  (10x faster)
-TensorRT (GPU):       2 ms/image  (25x faster)
-```
-
-## Best Practices
-
-1. **Choose format by platform**:
-   - Multi-platform → ONNX
-   - PyTorch only → TorchScript
-   - Mobile → TFLite/CoreML
-
-2. **Always quantize for CPU**:
-   - 2-4x smaller models
-   - 1.5-2x faster inference
-   - Minimal accuracy loss (<1%)
-
-3. **Use batching for throughput**:
-   - Batch size 8-16 for GPU
-   - Batch size 1-4 for CPU
-   - Trade latency for throughput
-
-4. **Profile before optimizing**:
-   - Identify bottlenecks
-   - Don't optimize prematurely
-   - Test on production hardware
-
-5. **Monitor in production**:
-   - Track latency percentiles
-   - Monitor accuracy drift
-   - A/B test model updates
-
 ## Related Examples
 
 - [HuggingFace Hub Models](huggingface-hub.md)
-- [Model Ensemble](hf_ensemble.md)
-- [Hyperparameter Tuning](../utilities/hf_hyperparameter_tuning.md)
-
-## See Also
-
-- [Deployment Guide](../../user-guide/deployment/deployment.md)
-- [ONNX Documentation](https://onnx.ai/)
-- [TorchScript Guide](https://pytorch.org/docs/stable/jit.html)
+- [Model Ensemble & Distillation](hf_ensemble.md)
+- [CLI Export Examples](../utilities/cli.md#export-interpretation-subcommands)
+- [ONNX Export User Guide](../../user-guide/deployment/onnx-export.md)
+- [TorchScript Export User Guide](../../user-guide/deployment/torchscript-export.md)

@@ -59,15 +59,45 @@ top5 = MetricConfig(
 
 #### Custom Metric
 
+Pass `backend="custom"` with a dotted import path (YAML/CLI-friendly), a direct Python class, a factory callable, or a pre-instantiated `torch.nn.Module` / `torchmetrics.Metric` (deep-copied per stage for isolated state):
+
 ```python
-custom = MetricConfig(
+# 1. Dotted import path (YAML / CLI-friendly)
+custom_path = MetricConfig(
     name="custom",
     backend="custom",
     metric_class="mypackage.metrics.CustomMetric",
     params={"threshold": 0.5},
     stages=["val"],
 )
+
+# 2. Direct Python class
+custom_cls = MetricConfig(
+    name="custom_cls",
+    backend="custom",
+    metric_class=CustomMetric,
+    params={"threshold": 0.5},
+    stages=["val"],
+)
+
+# 3. Factory callable
+custom_fn = MetricConfig(
+    name="custom_fn",
+    backend="custom",
+    metric_class=lambda: CustomMetric(threshold=0.5),
+    stages=["val"],
+)
+
+# 4. Pre-instantiated Module / Metric (deep-copied per stage)
+custom_inst = MetricConfig(
+    name="custom_inst",
+    backend="custom",
+    metric_class=CustomMetric(threshold=0.5),
+    stages=["train", "val", "test"],
+)
 ```
+
+For the full catalog of supported `torchmetrics` classes across classification, detection, and segmentation alongside optimizers and schedulers, see [Metrics, Optimizers & LR Schedulers](../user-guide/training/optimizers-schedulers-metrics.md).
 
 ### Parameters
 
@@ -75,7 +105,7 @@ custom = MetricConfig(
 |-----------|------|---------|-------------|
 | `name` | `str` | Required | Unique identifier |
 | `backend` | `str` | Required | `"torchmetrics"` or `"custom"` |
-| `metric_class` | `str` | Required | Class name or full path |
+| `metric_class` | `str \| type \| nn.Module \| Callable` | Required | `torchmetrics` class name, or (when `backend="custom"`) dotted path, Python class, factory callable, or `nn.Module` instance |
 | `params` | `dict` | Required | Constructor parameters |
 | `stages` | `list[str]` | Required | `["train", "val", "test"]` |
 | `log_on_step` | `bool` | `False` | Log each step |

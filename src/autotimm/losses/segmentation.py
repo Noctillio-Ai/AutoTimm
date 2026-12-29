@@ -118,32 +118,41 @@ class FocalLossPixelwise(nn.Module):
         Returns:
             Focal loss value
         """
+        B, C, H, W = logits.shape
+
+        # Create valid mask
+        valid_mask = targets != self.ignore_index  # [B, H, W]
+
+        if not valid_mask.any():
+            if self.reduction == "none":
+                return logits.sum(dim=1) * 0.0
+            return logits.sum() * 0.0
+
         # Get probabilities
         probs = F.softmax(logits, dim=1)  # [B, C, H, W]
 
         # Flatten
-        _B, C, _H, _W = logits.shape
-        logits = logits.permute(0, 2, 3, 1).reshape(-1, C)  # [B*H*W, C]
-        targets = targets.reshape(-1)  # [B*H*W]
-        probs = probs.permute(0, 2, 3, 1).reshape(-1, C)  # [B*H*W, C]
-
-        # Create valid mask
-        valid_mask = targets != self.ignore_index
+        logits_flat = logits.permute(0, 2, 3, 1).reshape(-1, C)  # [B*H*W, C]
+        targets_flat = targets.reshape(-1)  # [B*H*W]
+        probs_flat = probs.permute(0, 2, 3, 1).reshape(-1, C)  # [B*H*W, C]
+        valid_mask_flat = valid_mask.reshape(-1)  # [B*H*W]
 
         # Filter valid pixels
-        logits = logits[valid_mask]
-        targets = targets[valid_mask]
-        probs = probs[valid_mask]
+        valid_logits = logits_flat[valid_mask_flat]
+        valid_targets = targets_flat[valid_mask_flat]
+        valid_probs = probs_flat[valid_mask_flat]
 
         # Get probabilities of target classes
-        targets_one_hot = F.one_hot(targets, num_classes=C).float()
-        pt = (probs * targets_one_hot).sum(dim=1)  # [N]
+        targets_one_hot = F.one_hot(valid_targets, num_classes=C).to(
+            dtype=valid_probs.dtype
+        )
+        pt = (valid_probs * targets_one_hot).sum(dim=1)  # [N]
 
         # Compute focal weight
         focal_weight = (1 - pt) ** self.gamma
 
         # Compute cross-entropy
-        ce_loss = F.cross_entropy(logits, targets, reduction="none")
+        ce_loss = F.cross_entropy(valid_logits, valid_targets, reduction="none")
 
         # Apply focal weight and alpha
         loss = self.alpha * focal_weight * ce_loss
@@ -154,7 +163,9 @@ class FocalLossPixelwise(nn.Module):
         elif self.reduction == "sum":
             return loss.sum()
         else:
-            return loss
+            out = torch.zeros(B * H * W, device=logits.device, dtype=loss.dtype)
+            out[valid_mask_flat] = loss
+            return out.reshape(B, H, W)
 
 
 class TverskyLoss(nn.Module):
@@ -270,6 +281,11 @@ class MaskLoss(nn.Module):
         Returns:
             Mask loss value
         """
+        if pred_masks.numel() == 0:
+            if self.reduction == "none":
+                return pred_masks.flatten() * 0.0
+            return pred_masks.sum() * 0.0
+
         # Ensure same shape
         if pred_masks.dim() == 4:
             pred_masks = pred_masks.squeeze(1)
@@ -278,7 +294,7 @@ class MaskLoss(nn.Module):
 
         # Flatten
         pred_masks = pred_masks.flatten()
-        target_masks = target_masks.flatten()
+        target_masks = target_masks.flatten().to(dtype=pred_masks.dtype)
 
         # Compute BCE loss
         pos_weight_tensor = None

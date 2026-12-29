@@ -68,11 +68,15 @@ AutoTimm provides **two ways** to use YOLOX:
 ```python
 from autotimm import YOLOXDetector, DetectionDataModule, AutoTrainer
 
-# Create official YOLOX model
+# Create official YOLOX model (metrics="default" or omitted enables COCO mAP)
 model = YOLOXDetector(
     model_name="yolox-s",  # nano, tiny, s, m, l, x
     num_classes=80,
+    metrics="default",
 )
+
+# Inspect parameters & output shapes before training
+print(model.summary(input_size=640)["formatted"])
 
 # Data
 data = DetectionDataModule(
@@ -81,7 +85,7 @@ data = DetectionDataModule(
     batch_size=64,
 )
 
-# Train
+# Train (class_names, image_size, and data_config are auto-embedded into hparams)
 trainer = AutoTrainer(max_epochs=300, precision="16-mixed")
 trainer.fit(model, datamodule=data)
 ```
@@ -146,7 +150,8 @@ The official YOLOX scheduler has three phases:
 ### Pretrained Weights
 
 From scratch, YOLOX needs a long schedule before mAP leaves 0. On small datasets, start
-the backbone and neck from the official COCO checkpoint:
+the backbone and neck from the official Megvii COCO checkpoint (`YOLOXPAFPN` bottom-up
+concatenation matches the official Megvii weights directly):
 
 ```python
 model = YOLOXDetector(
@@ -159,6 +164,10 @@ model = YOLOXDetector(
 The head is always trained from scratch (the official head has an objectness branch and a
 COCO-sized classifier). Available for `yolox-tiny`, `-s`, `-m`, `-l` and `-x`; AutoTimm's
 `yolox-nano` is not depthwise like the official Nano, so its weights don't fit.
+
+### Optimizers, Schedulers & Logging
+
+`YOLOXDetector` supports `"sgd"` (official default), all PyTorch & timm optimizers (`list_optimizers()`), and custom optimizers passed as a dotted dict, direct Python class, or factory callable—as well as `"yolox"` (official default), all PyTorch/timm schedulers, and custom schedulers. Gradient norm and weight norm logging are also supported via `LoggingConfig(log_learning_rate=True, log_gradient_norm=True, log_weight_norm=True)`. See [Metrics, Optimizers & LR Schedulers](../training/optimizers-schedulers-metrics.md) for the complete reference.
 
 ```python
 # Customize scheduler
@@ -351,6 +360,8 @@ model = YOLOXDetector(model_name="yolox-s", lr=lr, ...)
 
 ### Multi-GPU Training
 
+`YOLOXHead` allocates per-level learnable `scales` matching `len(strides)` (3 for `YOLOXDetector`), so there are no unused parameters under DDP:
+
 ```python
 trainer = AutoTrainer(
     max_epochs=300,
@@ -389,13 +400,14 @@ model = YOLOXDetector(model_name="yolox-s", metrics=metrics, ...)
 
 ### torch.compile (PyTorch 2.0+)
 
-**Enabled by default** for faster training and inference:
+**Enabled by default** (`compile_model=True`) for faster training and inference. Use `compile_model="auto"` to compile when supported and silently skip on unsupported platforms (MPS/Windows) or compile errors:
 
 ```python
-# Default: torch.compile enabled
+# Default: torch.compile enabled (or use compile_model="auto")
 model = YOLOXDetector(
     model_name="yolox-s",
     num_classes=80,
+    compile_model="auto",
 )
 
 # Disable if needed
@@ -415,24 +427,22 @@ model = YOLOXDetector(
 
 **What gets compiled:** CSPDarknet Backbone + YOLOXPAFPN Neck + YOLOX Head
 
+**Portable Checkpoints:** `_orig_mod.` prefixes are automatically stripped on save and adapted on load across compiled and uncompiled models.
+
 See [ImageClassifier](image-classifier.md#performance-optimization) for compile mode details.
 
 ### Inference
 
+`model.predict()` accepts a `PIL.Image`, `np.ndarray`, `str` / `Path`, `torch.Tensor`, or a list of images directly:
+
 ```python
-import torch
 from autotimm import YOLOXDetector
 
-# Load trained model
-model = YOLOXDetector.load_from_checkpoint("path/to/checkpoint.ckpt", compile_model=False)
-model.eval()
+# Load trained model (compiled checkpoints load cleanly without compile_model=False)
+model = YOLOXDetector.load_from_checkpoint("path/to/checkpoint.ckpt")
 
-# Prepare image
-images = torch.randn(1, 3, 640, 640)
-
-# Run inference
-with torch.inference_mode():
-    predictions = model.predict(images)
+# Run inference directly on image path, PIL Image, numpy array, or tensor
+predictions = model.predict("street.jpg")
 
 # Process results
 for pred in predictions:
@@ -441,22 +451,28 @@ for pred in predictions:
     labels = pred["labels"]    # [N]
 ```
 
-### Transfer Learning
+### Transfer Learning & Fine-Tuning
 
-Fine-tune on custom dataset:
+`YOLOXDetector` inherits `BackboneFreezeMixin` and supports `freeze_backbone=True` (toggle with `model.unfreeze_backbone()` / `model.set_backbone_frozen(...)`), differential learning rates (`backbone_lr_mult`), stage-wise layer decay across CSPDarknet (`layer_decay`), linear warmup (`warmup_epochs`, `warmup_start_factor` for non-`"yolox"` schedulers), and `GradualUnfreezeCallback`:
 
 ```python
-# Start from official YOLOX-S
+# Fine-tune pretrained YOLOX-S on a custom dataset
 model = YOLOXDetector(
     model_name="yolox-s",
-    num_classes=10,  # Your custom classes
-    lr=0.001,        # Lower LR for fine-tuning
-    total_epochs=50, # Fewer epochs
+    num_classes=10,          # Your custom classes
+    pretrained=True,         # Official Megvii COCO backbone + PAFPN
+    freeze_backbone=False,   # Or True for head/neck warmup first
+    optimizer="adamw",
+    lr=1e-3,
+    backbone_lr_mult=0.1,    # Lower LR on CSPDarknet backbone
+    layer_decay=0.75,        # Stage-wise decay across dark2..dark5
+    scheduler="cosine",
+    warmup_epochs=3,
+    total_epochs=50,
 )
-
-# Load pretrained weights (when available)
-# model = YOLOXDetector.load_from_checkpoint("yolox_s_coco.ckpt")
 ```
+
+See [Fine-Tuning & Training Vision Transformers](../guides/transformer-training.md) for progressive unfreezing with `GradualUnfreezeCallback` and fine-tuning strategies.
 
 ## Performance Comparison
 
@@ -493,6 +509,8 @@ See the `examples/` directory for complete working examples:
 ## References
 
 - **[YOLOX Quick Reference](../guides/yolox-quick-reference.md)** - Fast reference card
+- **[Metrics, Optimizers & LR Schedulers](../training/optimizers-schedulers-metrics.md)** - Complete reference for all built-in & custom metrics, optimizers, and schedulers
+- **[Fine-Tuning & Training Vision Transformers](../guides/transformer-training.md)** - `freeze_backbone`, `backbone_lr_mult`, `layer_decay`, `warmup_epochs`, and `GradualUnfreezeCallback`
 - **[Object Detector Guide](object-detector.md)** - YOLOX-style with timm backbones
 - **Official YOLOX**: https://github.com/Megvii-BaseDetection/YOLOX
 - **Paper**: https://arxiv.org/abs/2107.08430

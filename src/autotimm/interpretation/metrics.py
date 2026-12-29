@@ -13,6 +13,7 @@ from PIL import Image
 from torch import nn
 
 from autotimm.core.logging import logger
+from autotimm.interpretation._image_utils import to_rgb_pil
 
 # Guards against division by a near-zero prediction score (e.g. the target
 # class starts at ~0 confidence), which would otherwise blow up AUC/rise
@@ -86,8 +87,8 @@ class ExplanationMetrics:
             >>> print(f"Deletion AUC: {result['auc']:.3f}")
             >>> print(f"Final drop: {result['final_drop']:.2%}")
         """
-        # Get original prediction
-        input_tensor = self._preprocess_image(image)
+        # Get original prediction (in the same preprocessed domain as the explainer)
+        input_tensor = self._get_explainer_input(image)
         _, original_score, target_class = self._get_prediction(
             input_tensor, target_class
         )
@@ -105,23 +106,19 @@ class ExplanationMetrics:
         # Get pixel importance ranking
         pixel_order = np.argsort(heatmap.flatten())[::-1]  # Most important first
 
-        # Progressively delete pixels
+        # Progressively delete pixels (rounded schedule covers ALL pixels by final step)
         scores = [original_score]
         modified = input_tensor.clone()
-
-        pixels_per_step = len(pixel_order) // steps
+        total_pixels = len(pixel_order)
 
         for step in range(1, steps + 1):
-            # Delete pixels
-            pixels_to_delete = pixel_order[: step * pixels_per_step]
+            n_pixels = int(round(step * total_pixels / steps))
+            pixels_to_delete = pixel_order[:n_pixels]
 
-            # Convert flat indices to 2D
-            rows = pixels_to_delete // heatmap.shape[1]
-            cols = pixels_to_delete % heatmap.shape[1]
-
-            # Replace with baseline (vectorized — avoids a Python-level loop
-            # over up to H*W pixels per step)
-            modified[:, :, rows, cols] = baseline_tensor[:, :, rows, cols]
+            if len(pixels_to_delete) > 0:
+                rows = pixels_to_delete // heatmap.shape[1]
+                cols = pixels_to_delete % heatmap.shape[1]
+                modified[:, :, rows, cols] = baseline_tensor[:, :, rows, cols]
 
             # Get new prediction
             with torch.no_grad():
@@ -181,8 +178,8 @@ class ExplanationMetrics:
             >>> print(f"Insertion AUC: {result['auc']:.3f}")
             >>> print(f"Final rise: {result['final_rise']:.2%}")
         """
-        # Get original prediction
-        input_tensor = self._preprocess_image(image)
+        # Get original prediction (in the same preprocessed domain as the explainer)
+        input_tensor = self._get_explainer_input(image)
         _, original_score, target_class = self._get_prediction(
             input_tensor, target_class
         )
@@ -210,23 +207,19 @@ class ExplanationMetrics:
         # Get pixel importance ranking
         pixel_order = np.argsort(heatmap.flatten())[::-1]  # Most important first
 
-        # Progressively insert pixels
+        # Progressively insert pixels (rounded schedule covers ALL pixels by final step)
         scores = [baseline_score]
         modified = baseline_tensor.clone()
-
-        pixels_per_step = len(pixel_order) // steps
+        total_pixels = len(pixel_order)
 
         for step in range(1, steps + 1):
-            # Insert pixels
-            pixels_to_insert = pixel_order[: step * pixels_per_step]
+            n_pixels = int(round(step * total_pixels / steps))
+            pixels_to_insert = pixel_order[:n_pixels]
 
-            # Convert flat indices to 2D
-            rows = pixels_to_insert // heatmap.shape[1]
-            cols = pixels_to_insert % heatmap.shape[1]
-
-            # Replace with original pixels (vectorized — avoids a Python-level
-            # loop over up to H*W pixels per step)
-            modified[:, :, rows, cols] = input_tensor[:, :, rows, cols]
+            if len(pixels_to_insert) > 0:
+                rows = pixels_to_insert // heatmap.shape[1]
+                cols = pixels_to_insert % heatmap.shape[1]
+                modified[:, :, rows, cols] = input_tensor[:, :, rows, cols]
 
             # Get new prediction
             with torch.no_grad():
@@ -294,19 +287,15 @@ class ExplanationMetrics:
             >>> result = metrics.sensitivity_n(image, n_samples=30)
             >>> print(f"Sensitivity: {result['sensitivity']:.4f}")
         """
-        input_tensor = self._preprocess_image(image)
+        input_tensor = self._get_explainer_input(image)
         _, _, target_class = self._get_prediction(input_tensor, target_class)
 
         # Get original explanation
         original_heatmap = self.explainer.explain(image, target_class=target_class)
 
-        # Use the explainer's own preprocessing (which may apply model-specific
-        # normalization) so noisy samples live in the same domain as the tensor
-        # `explainer.explain()` used to produce `original_heatmap` above. Using
-        # this class's own `_preprocess_image` (plain [0, 1] ToTensor) here would
-        # feed the explainer an incorrectly-scaled tensor, since a raw tensor is
-        # passed through by BaseInterpreter._preprocess_image without renormalizing.
-        explainer_input = self.explainer._preprocess_image(image)
+        # Use the explainer's own preprocessing so noisy samples live in the
+        # same domain as the tensor `explainer.explain()` used above.
+        explainer_input = input_tensor
 
         # Generate noisy versions
         changes = []
@@ -360,7 +349,7 @@ class ExplanationMetrics:
             >>> print(f"Passes sanity check: {result['passes']}")
             >>> print(f"Correlation: {result['correlation']:.3f}")
         """
-        input_tensor = self._preprocess_image(image)
+        input_tensor = self._get_explainer_input(image)
         _, _, target_class = self._get_prediction(input_tensor, target_class)
 
         # Get original explanation
@@ -371,10 +360,10 @@ class ExplanationMetrics:
             name: param.clone() for name, param in self.model.named_parameters()
         }
 
-        # Randomize model parameters
+        # Randomize ALL floating-point parameters regardless of requires_grad
         with torch.no_grad():
             for param in self.model.parameters():
-                if param.requires_grad:
+                if param.is_floating_point():
                     param.data = torch.randn_like(param.data)
 
         try:
@@ -389,16 +378,14 @@ class ExplanationMetrics:
                 for name, param in self.model.named_parameters():
                     param.data = original_state[name].data
 
-        # Compute correlation
-        correlation = np.corrcoef(
-            original_heatmap.flatten(), randomized_heatmap.flatten()
-        )[0, 1]
+        # Compute correlation safely (no NaN on constant/zero heatmaps)
+        correlation = self._safe_correlation(original_heatmap, randomized_heatmap)
 
         # Compute mean absolute change
-        change = np.abs(randomized_heatmap - original_heatmap).mean()
+        change = float(np.abs(randomized_heatmap - original_heatmap).mean())
 
         # Test passes if correlation is low (< 0.5)
-        passes = correlation < 0.5
+        passes = bool(correlation < 0.5)
 
         return {
             "correlation": correlation,
@@ -432,32 +419,30 @@ class ExplanationMetrics:
             >>> result = metrics.data_randomization_test(image)
             >>> print(f"Passes sanity check: {result['passes']}")
         """
-        input_tensor = self._preprocess_image(image)
+        input_tensor = self._get_explainer_input(image)
         _, _, target_class = self._get_prediction(input_tensor, target_class)
 
         # Get original explanation
         original_heatmap = self.explainer.explain(image, target_class=target_class)
 
         # Get explanation for random class (different from target)
-        num_classes = self._get_num_classes()
+        num_classes = self._get_num_classes(input_tensor)
         random_classes = [c for c in range(num_classes) if c != target_class]
         if random_classes:
-            random_class = np.random.choice(random_classes)
+            random_class = int(np.random.choice(random_classes))
             random_heatmap = self.explainer.explain(image, target_class=random_class)
         else:
             # If only one class, use same class (test will fail, which is correct)
             random_heatmap = original_heatmap
 
-        # Compute correlation
-        correlation = np.corrcoef(original_heatmap.flatten(), random_heatmap.flatten())[
-            0, 1
-        ]
+        # Compute correlation safely (no NaN on constant/zero heatmaps)
+        correlation = self._safe_correlation(original_heatmap, random_heatmap)
 
         # Compute change
-        change = np.abs(random_heatmap - original_heatmap).mean()
+        change = float(np.abs(random_heatmap - original_heatmap).mean())
 
         # Test passes if correlation is low
-        passes = correlation < 0.5
+        passes = bool(correlation < 0.5)
 
         return {
             "correlation": correlation,
@@ -502,8 +487,8 @@ class ExplanationMetrics:
         max_row = max_idx // heatmap.shape[1]
         max_col = max_idx % heatmap.shape[1]
 
-        # Convert to original image coordinates
-        input_tensor = self._preprocess_image(image)
+        # Convert to preprocessed image coordinates matching explainer
+        input_tensor = self._get_explainer_input(image)
         h_ratio = input_tensor.shape[2] / heatmap.shape[0]
         w_ratio = input_tensor.shape[3] / heatmap.shape[1]
 
@@ -577,26 +562,46 @@ class ExplanationMetrics:
 
     # Helper methods
 
+    def _get_explainer_input(
+        self, image: Image.Image | np.ndarray | torch.Tensor
+    ) -> torch.Tensor:
+        """Preprocess image using explainer._preprocess_image when available."""
+        if hasattr(self.explainer, "_preprocess_image"):
+            return self.explainer._preprocess_image(image).to(self.device)
+        return self._preprocess_image(image)
+
+    def _safe_correlation(self, hm1: np.ndarray, hm2: np.ndarray) -> float:
+        """Compute Pearson correlation without returning NaN for constant maps."""
+        flat1 = np.asarray(hm1, dtype=np.float64).ravel()
+        flat2 = np.asarray(hm2, dtype=np.float64).ravel()
+        std1 = float(np.std(flat1))
+        std2 = float(np.std(flat2))
+        if std1 < 1e-12 and std2 < 1e-12:
+            return 1.0
+        if std1 < 1e-12 or std2 < 1e-12:
+            return 0.0
+        corr = float(np.corrcoef(flat1, flat2)[0, 1])
+        if np.isnan(corr):
+            return 0.0
+        return corr
+
     def _preprocess_image(
         self, image: Image.Image | np.ndarray | torch.Tensor
     ) -> torch.Tensor:
         """Preprocess image to tensor."""
         if isinstance(image, torch.Tensor):
-            if image.ndim == 3:
-                image = image.unsqueeze(0)
-            return image.to(self.device)
+            tensor = image.detach().clone()
+            if tensor.ndim == 3:
+                tensor = tensor.unsqueeze(0)
+            return tensor.to(self.device)
 
-        if isinstance(image, np.ndarray):
-            if image.dtype in [np.float32, np.float64]:
-                if image.max() <= 1.0:
-                    image = (image * 255).astype(np.uint8)
-            image = Image.fromarray(image)
+        pil_image = to_rgb_pil(image)
 
         # Convert PIL to tensor
         import torchvision.transforms as T
 
         transform = T.Compose([T.ToTensor()])
-        tensor = transform(image).unsqueeze(0)
+        tensor = transform(pil_image).unsqueeze(0)
         return tensor.to(self.device)
 
     def _get_prediction(
@@ -631,8 +636,15 @@ class ExplanationMetrics:
         elif baseline == "blur":
             import torchvision.transforms.functional as TF
 
-            # Apply Gaussian blur
-            blurred = TF.gaussian_blur(input_tensor, kernel_size=51, sigma=20.0)
+            # Dynamically clamp odd kernel size to spatial dimensions so small
+            # images (<= 25px) never crash gaussian_blur.
+            _, _, h, w = input_tensor.shape
+            k_h = max(min(51, h - (1 - h % 2)), 1)
+            k_w = max(min(51, w - (1 - w % 2)), 1)
+            sigma = min(20.0, max(float(min(k_h, k_w)) / 3.0, 0.1))
+            blurred = TF.gaussian_blur(
+                input_tensor, kernel_size=[k_h, k_w], sigma=[sigma, sigma]
+            )
             return blurred
         else:
             raise ValueError(f"Unknown baseline: {baseline}")
@@ -641,20 +653,35 @@ class ExplanationMetrics:
         """Resize heatmap to target size."""
         import cv2
 
-        return cv2.resize(heatmap, (target_size[1], target_size[0]))
+        return cv2.resize(
+            np.asarray(heatmap, dtype=np.float32), (target_size[1], target_size[0])
+        )
 
-    def _get_num_classes(self) -> int:
+    def _get_num_classes(self, input_tensor: torch.Tensor | None = None) -> int:
         """Get number of output classes."""
+        num_classes = getattr(self.model, "num_classes", None)
+        if isinstance(num_classes, int) and num_classes > 0:
+            return num_classes
+
+        hparams = getattr(self.model, "hparams", None)
+        if hparams is not None:
+            hp_nc = getattr(hparams, "num_classes", None)
+            if isinstance(hp_nc, int) and hp_nc > 0:
+                return hp_nc
+
         try:
-            # Try to infer from model
-            dummy_input = torch.randn(1, 3, 224, 224).to(self.device)
+            probe = (
+                input_tensor
+                if input_tensor is not None
+                else torch.randn(1, 3, 224, 224, device=self.device)
+            )
             with torch.no_grad():
-                output = self.model(dummy_input)
+                output = self.model(probe)
                 if isinstance(output, dict):
                     output = output.get(
                         "logits", output.get("output", next(iter(output.values())))
                     )
-                return output.shape[1]
+                return int(output.shape[1])
         except Exception:
             # Default to 1000 (ImageNet)
             return 1000

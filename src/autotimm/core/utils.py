@@ -66,6 +66,13 @@ def seed_everything(seed: int = 42, deterministic: bool = False) -> int:
         # Enable cuDNN benchmark for faster training (default)
         torch.backends.cudnn.benchmark = True
         torch.backends.cudnn.deterministic = False
+        # Explicitly reset deterministic algorithms so toggling
+        # deterministic=False after deterministic=True clears global state.
+        try:
+            torch.use_deterministic_algorithms(False)
+        except AttributeError:
+            if hasattr(torch, "set_deterministic"):
+                torch.set_deterministic(False)
 
     return seed
 

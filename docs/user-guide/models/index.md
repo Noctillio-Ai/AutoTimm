@@ -220,11 +220,15 @@ model = ImageClassifier(
 
 ### Metrics Integration
 
-Both models use the same metrics configuration system:
+All five task models support `metrics="default"` for sensible per-task defaults, or explicit `MetricConfig` lists:
 
 ```python
-from autotimm import MetricConfig
+from autotimm import ImageClassifier, MetricConfig
 
+# Sensible per-task defaults (Accuracy + macro F1 for classification)
+model = ImageClassifier(backbone="resnet50", num_classes=10, metrics="default")
+
+# Or explicit configuration
 metrics = [
     MetricConfig(
         name="accuracy",
@@ -235,6 +239,15 @@ metrics = [
     ),
 ]
 ```
+
+### Model Inspection & Direct Inference
+
+All task models inherit shared ergonomic helpers:
+
+- **`model.summary(input_size=None, run_forward=True)`**: Returns parameter counts (total, trainable, frozen), data config, and dry-run input/output shapes.
+- **`model.predict(images)`**: Accepts `torch.Tensor`, `PIL.Image`, `np.ndarray`, `str` / `Path`, or lists directly, running in temporary eval + inference mode without altering `model.training`.
+- **Self-describing checkpoints**: At `on_fit_start`, `class_names`, `image_size`, and `data_config` are automatically captured into `hparams` and restored on checkpoint load.
+- **Portable `torch.compile`**: `compile_model` accepts `True`, `False`, or `"auto"`, and `_orig_mod.` prefixes are automatically stripped on save and adapted on load across platforms.
 
 ## See Also
 

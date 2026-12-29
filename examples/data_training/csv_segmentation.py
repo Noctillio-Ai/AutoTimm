@@ -1,9 +1,10 @@
 """Train a semantic segmentation model using CSV-based data loading.
 
 This example demonstrates:
-- Using SegmentationDataModule with format="csv" and train_csv
-- CSV format with image_path,mask_path columns
-- Training with DeepLabV3+ and combined loss
+- Using ``SegmentationDataModule`` with ``format="csv"``, ``train_csv``, and ``image_backend``
+- Rectangular ``image_size`` support (``int | tuple[int, int]``)
+- DeepLabV3+ with ``loss_fn="combined"``, ``metrics="default"``, and ``compile_model="auto"``
+- Model inspection via ``model.summary()`` and direct raw-image ``model.predict()``
 
 Usage:
     python examples/data_training/csv_segmentation.py
@@ -20,7 +21,6 @@ from PIL import Image
 
 from autotimm import (
     AutoTrainer,
-    MetricConfig,
     SegmentationDataModule,
     SemanticSegmentor,
 )
@@ -47,13 +47,11 @@ def create_demo_dataset(
                 img_name = f"{split}_{i:04d}.jpg"
                 mask_name = f"{split}_{i:04d}.png"
 
-                # Create dummy image
-                Image.new("RGB", (128, 128), color=(i * 17 % 256, 80, 120)).save(
+                Image.new("RGB", (160, 128), color=(i * 17 % 256, 80, 120)).save(
                     os.path.join(img_dir, img_name)
                 )
 
-                # Create dummy mask with random class assignments
-                mask = np.random.randint(0, num_classes, (128, 128), dtype=np.uint8)
+                mask = np.random.randint(0, num_classes, (128, 160), dtype=np.uint8)
                 Image.fromarray(mask, mode="L").save(os.path.join(mask_dir, mask_name))
 
                 writer.writerow([f"images/{img_name}", f"masks/{mask_name}"])
@@ -74,7 +72,6 @@ def main():
     #   image_path,mask_path
     #   images/img001.jpg,masks/mask001.png
     #   images/img002.jpg,masks/mask002.png
-    #   ...
     tmpdir = tempfile.mkdtemp()
     num_classes = 5
     train_csv, val_csv, data_dir = create_demo_dataset(tmpdir, num_classes=num_classes)
@@ -84,57 +81,46 @@ def main():
         format="csv",
         train_csv=train_csv,
         val_csv=val_csv,
-        image_size=128,
+        image_size=(128, 160),  # Supports int or rectangular (height, width) tuple
         batch_size=4,
         num_workers=0,
         augmentation_preset="default",
+        image_backend="pil",  # Options: "auto", "pil", "opencv"
     )
 
     # ------------------------------------------------------------------
-    # 2. Define metrics
-    # ------------------------------------------------------------------
-    metric_configs = [
-        MetricConfig(
-            name="mIoU",
-            backend="torchmetrics",
-            metric_class="JaccardIndex",
-            params={
-                "task": "multiclass",
-                "num_classes": num_classes,
-                "average": "macro",
-            },
-            stages=["val"],
-            prog_bar=True,
-        ),
-    ]
-
-    # ------------------------------------------------------------------
-    # 3. Create model
+    # 2. Create model with combined loss and default IoU metrics
     # ------------------------------------------------------------------
     model = SemanticSegmentor(
         backbone="resnet18",
         num_classes=num_classes,
         head_type="deeplabv3plus",
-        loss_fn="combined_segmentation",
-        metrics=metric_configs,
+        loss_fn="combined",
+        metrics="default",  # Registers multiclass JaccardIndex (val/iou, test/iou)
         lr=1e-4,
+        compile_model="auto",
     )
 
+    print(model.summary(input_size=(128, 160))["formatted"])
+
     # ------------------------------------------------------------------
-    # 4. Train
+    # 3. Train
     # ------------------------------------------------------------------
     trainer = AutoTrainer(
         max_epochs=3,
         accelerator="auto",
+        checkpoint_monitor="val/iou",
+        checkpoint_mode="max",
     )
 
     trainer.fit(model, datamodule=data)
 
-    print("\nTraining complete!")
-    print(
-        "In production, replace the synthetic dataset with your own CSV "
-        "and image/mask directories."
-    )
+    # ------------------------------------------------------------------
+    # 4. Direct raw-image inference from a file path
+    # ------------------------------------------------------------------
+    sample_image = os.path.join(data_dir, "images", "val_0000.jpg")
+    pred_mask = model.predict(sample_image)
+    print(f"\nPredicted mask shape: {tuple(pred_mask.shape)}")
 
 
 if __name__ == "__main__":

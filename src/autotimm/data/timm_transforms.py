@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 from torch import nn
 from torchvision import transforms
 
+from autotimm.data._image_io import normalize_image_size
 from autotimm.data.transform_config import TransformConfig
 from autotimm.data.transforms import IMAGENET_MEAN, IMAGENET_STD
 
@@ -137,6 +139,20 @@ def _get_interpolation_mode(interpolation: str) -> transforms.InterpolationMode:
     return mode_map.get(interpolation.lower(), transforms.InterpolationMode.BICUBIC)
 
 
+def _get_cv2_interpolation(interpolation: str) -> int:
+    """Convert string interpolation mode to OpenCV interpolation flag."""
+    import cv2
+
+    mode_map = {
+        "nearest": cv2.INTER_NEAREST,
+        "bilinear": cv2.INTER_LINEAR,
+        "bicubic": cv2.INTER_CUBIC,
+        "lanczos": cv2.INTER_LANCZOS4,
+        "area": cv2.INTER_AREA,
+    }
+    return mode_map.get(interpolation.lower(), cv2.INTER_CUBIC)
+
+
 def get_transforms_from_backbone(
     backbone: str | nn.Module,
     transform_config: TransformConfig,
@@ -193,7 +209,7 @@ def get_transforms_from_backbone(
     interpolation = data_config["interpolation"]
     crop_pct = data_config["crop_pct"]
 
-    if transform_config.backend == "torchvision":
+    if transform_config.backend == "torchvision" and task == "classification":
         return _create_torchvision_transforms(
             image_size=image_size,
             mean=mean,
@@ -205,23 +221,34 @@ def get_transforms_from_backbone(
             randaugment_num_ops=transform_config.randaugment_num_ops,
             randaugment_magnitude=transform_config.randaugment_magnitude,
         )
-    else:
-        return _create_albumentations_transforms(
-            image_size=image_size,
-            mean=mean,
-            std=std,
-            preset=transform_config.preset,
-            is_train=is_train,
-            task=task,
-            ignore_index=transform_config.ignore_index,
-            min_bbox_area=transform_config.min_bbox_area,
-            min_visibility=transform_config.min_visibility,
-            bbox_format=transform_config.bbox_format,
+
+    if transform_config.backend == "torchvision" and task != "classification":
+        warnings.warn(
+            f"Transform backend 'torchvision' does not support task='{task}' "
+            f"(bbox/mask transforms require Albumentations). "
+            f"Automatically routing to the 'albumentations' backend.",
+            UserWarning,
+            stacklevel=2,
         )
+
+    return _create_albumentations_transforms(
+        image_size=image_size,
+        mean=mean,
+        std=std,
+        preset=transform_config.preset,
+        is_train=is_train,
+        task=task,
+        ignore_index=transform_config.ignore_index,
+        min_bbox_area=transform_config.min_bbox_area,
+        min_visibility=transform_config.min_visibility,
+        bbox_format=transform_config.bbox_format,
+        interpolation=interpolation,
+        crop_pct=crop_pct,
+    )
 
 
 def _create_torchvision_transforms(
-    image_size: int,
+    image_size: int | tuple[int, int],
     mean: tuple[float, float, float],
     std: tuple[float, float, float],
     interpolation: str,
@@ -233,12 +260,13 @@ def _create_torchvision_transforms(
 ) -> transforms.Compose:
     """Create torchvision transforms with specified normalization."""
     interp_mode = _get_interpolation_mode(interpolation)
+    h, w = normalize_image_size(image_size)
 
     if is_train:
         # Training transforms
         base_transforms = [
             transforms.RandomResizedCrop(
-                image_size,
+                (h, w),
                 interpolation=interp_mode,
             ),
             transforms.RandomHorizontalFlip(),
@@ -264,7 +292,15 @@ def _create_torchvision_transforms(
             )
         elif preset == "light":
             pass  # No additional augmentation
-        # For unknown presets, skip additional augmentation
+        else:
+            warnings.warn(
+                f"Preset '{preset}' is not supported for backend='torchvision' "
+                f"(available: default, autoaugment, randaugment, trivialaugment, light). "
+                f"Proceeding without preset-specific augmentations; use "
+                f"backend='albumentations' for preset='strong'.",
+                UserWarning,
+                stacklevel=3,
+            )
 
         base_transforms.extend(
             [
@@ -274,10 +310,13 @@ def _create_torchvision_transforms(
         )
     else:
         # Evaluation transforms
-        resize_size = int(image_size / crop_pct)
+        if h == w:
+            resize_size: int | tuple[int, int] = int(h / crop_pct)
+        else:
+            resize_size = (int(h / crop_pct), int(w / crop_pct))
         base_transforms = [
             transforms.Resize(resize_size, interpolation=interp_mode),
-            transforms.CenterCrop(image_size),
+            transforms.CenterCrop((h, w)),
             transforms.ToTensor(),
             transforms.Normalize(mean=mean, std=std),
         ]
@@ -286,7 +325,7 @@ def _create_torchvision_transforms(
 
 
 def _create_albumentations_transforms(
-    image_size: int,
+    image_size: int | tuple[int, int],
     mean: tuple[float, float, float],
     std: tuple[float, float, float],
     preset: str,
@@ -296,6 +335,8 @@ def _create_albumentations_transforms(
     min_bbox_area: float = 0.0,
     min_visibility: float = 0.0,
     bbox_format: str = "coco",
+    interpolation: str = "bicubic",
+    crop_pct: float = 0.875,
 ) -> Any:
     """Create albumentations transforms with specified normalization."""
     try:
@@ -304,8 +345,12 @@ def _create_albumentations_transforms(
     except ImportError:
         raise ImportError(
             "Albumentations is required for this transform backend. "
-            "Install with: pip install autotimm[albumentations]"
+            "Install with: pip install albumentations"
         )
+
+    h, w = normalize_image_size(image_size)
+    cv2_interp = _get_cv2_interpolation(interpolation)
+    affine_fill_mask = 0 if task == "instance_segmentation" else ignore_index
 
     # Configure bbox params for tasks that transform boxes alongside images.
     # Instance segmentation datasets pass xyxy boxes (pascal_voc format).
@@ -328,12 +373,14 @@ def _create_albumentations_transforms(
     if is_train:
         if preset == "strong":
             transform_list = [
-                A.RandomResizedCrop(size=(image_size, image_size)),
+                A.RandomResizedCrop(size=(h, w), interpolation=cv2_interp),
                 A.HorizontalFlip(p=0.5),
                 A.Affine(
                     translate_percent=(-0.1, 0.1),
                     scale=(0.8, 1.2),
                     rotate=(-15, 15),
+                    interpolation=cv2_interp,
+                    fill_mask=affine_fill_mask,
                     p=0.5,
                 ),
                 A.OneOf(
@@ -358,28 +405,47 @@ def _create_albumentations_transforms(
             ]
         elif preset == "light":
             transform_list = [
-                A.RandomResizedCrop(size=(image_size, image_size)),
+                A.RandomResizedCrop(size=(h, w), interpolation=cv2_interp),
                 A.HorizontalFlip(p=0.5),
                 A.Normalize(mean=mean, std=std),
                 ToTensorV2(),
             ]
         else:  # default
+            if preset != "default":
+                warnings.warn(
+                    f"Preset '{preset}' is not supported for backend='albumentations' "
+                    f"(available: default, strong, light). Falling back to 'default'; "
+                    f"use backend='torchvision' for '{preset}' if it is a torchvision preset.",
+                    UserWarning,
+                    stacklevel=3,
+                )
             transform_list = [
-                A.RandomResizedCrop(size=(image_size, image_size)),
+                A.RandomResizedCrop(size=(h, w), interpolation=cv2_interp),
                 A.HorizontalFlip(p=0.5),
                 A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, p=0.8),
                 A.Normalize(mean=mean, std=std),
                 ToTensorV2(),
             ]
     else:
-        # Evaluation transforms
-        resize_size = int(image_size * 256 / 224)  # Standard resize ratio
-        transform_list = [
-            A.Resize(height=resize_size, width=resize_size),
-            A.CenterCrop(height=image_size, width=image_size),
-            A.Normalize(mean=mean, std=std),
-            ToTensorV2(),
-        ]
+        # Evaluation transforms: center-crop only for classification;
+        # detection/segmentation preserve full spatial extent.
+        if task == "classification":
+            resize_h = int(h / crop_pct)
+            resize_w = int(w / crop_pct)
+            transform_list = [
+                A.Resize(
+                    height=resize_h, width=resize_w, interpolation=cv2_interp
+                ),
+                A.CenterCrop(height=h, width=w),
+                A.Normalize(mean=mean, std=std),
+                ToTensorV2(),
+            ]
+        else:
+            transform_list = [
+                A.Resize(height=h, width=w, interpolation=cv2_interp),
+                A.Normalize(mean=mean, std=std),
+                ToTensorV2(),
+            ]
 
     return A.Compose(transform_list, bbox_params=bbox_params)
 

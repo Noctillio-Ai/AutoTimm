@@ -6,6 +6,18 @@ description: Troubleshoot AutoTimm multi-GPU and multi-node DDP distributed trai
 
 Multi-GPU and multi-node training problems.
 
+## Multi-GPU Device Lists & Auto-Tuning
+
+`AutoTrainer` supports explicit GPU lists like `devices=[0, 1]` in Python, YAML configs, and CLI overrides. When running with multiple devices or a distributed strategy (`ddp`, `fsdp`, `deepspeed`, etc.), `auto_batch_size` is automatically disabled under default auto-tuning so PyTorch Lightning's `BatchSizeFinder` does not conflict with DDP.
+
+```python
+trainer = AutoTrainer(
+    accelerator="gpu",
+    devices=[0, 1],
+    strategy="ddp",
+)
+```
+
 ## DDP Hangs or Deadlocks
 
 ```python
