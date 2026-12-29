@@ -1344,7 +1344,7 @@ def _sanitize_component_hparam(value: Any, default: Any = None) -> Any:
 
 
 def create_custom_metric(
-    metric_class: (str | type[nn.Module] | nn.Module | Callable[..., nn.Module]),
+    metric_class: str | type[nn.Module] | nn.Module | Callable[..., nn.Module],
     params: dict[str, Any] | None = None,
 ) -> nn.Module:
     """Create a custom metric from a dotted path, class, callable, or ``nn.Module``.
