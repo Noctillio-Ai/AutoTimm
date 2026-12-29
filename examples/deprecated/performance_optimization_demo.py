@@ -1,14 +1,27 @@
-"""
-Performance Optimization Demo
+"""[DEPRECATED] Performance Optimization Demo for model interpretation.
 
-Demonstrates performance optimization techniques for model interpretations:
-- Caching for faster repeated explanations
-- Batch processing for multiple images
-- Performance profiling to identify bottlenecks
-- Model optimization for inference
+.. deprecated::
+    This script was misplaced under ``examples/data_training/`` and overlaps
+    with the interpretation optimization walkthrough in
+    ``examples/interpretation/comprehensive_interpretation_tutorial.ipynb``
+    (covering ``ExplanationCache``, ``BatchProcessor``, ``PerformanceProfiler``,
+    and ``optimize_for_inference``). For training-time performance optimization
+    (``compile_model="auto"``, mixed precision, auto-tuning, multi-GPU), see
+    ``examples/data_training/auto_tuning.py`` and
+    ``examples/data_training/multi_gpu_training.py``.
 """
 
 import time
+import warnings
+
+warnings.warn(
+    "examples/deprecated/performance_optimization_demo.py is deprecated; "
+    "use examples/interpretation/comprehensive_interpretation_tutorial.ipynb "
+    "for interpretation optimization or examples/data_training/auto_tuning.py "
+    "and multi_gpu_training.py for training optimization instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 import numpy as np
 import torch
@@ -53,7 +66,7 @@ def example_1_caching():
         heatmap = explainer.explain(image, target_class=5)
     time_without_cache = time.time() - start
     print(
-        f"✓ 5 explanations: {time_without_cache:.3f}s ({time_without_cache/5:.3f}s each)"
+        f"✓ 5 explanations: {time_without_cache:.3f}s ({time_without_cache / 5:.3f}s each)"
     )
 
     # With caching
@@ -69,7 +82,7 @@ def example_1_caching():
             heatmap = explainer.explain(image, target_class=5)
             cache.put(image, method="gradcam", explanation=heatmap, target_class=5)
     time_with_cache = time.time() - start
-    print(f"✓ 5 explanations: {time_with_cache:.3f}s ({time_with_cache/5:.3f}s each)")
+    print(f"✓ 5 explanations: {time_with_cache:.3f}s ({time_with_cache / 5:.3f}s each)")
 
     speedup = time_without_cache / time_with_cache
     print(f"\n✓ Speedup: {speedup:.1f}x faster with caching!")
@@ -108,7 +121,9 @@ def example_2_batch_processing():
         heatmap = explainer.explain(img)
         heatmaps_seq.append(heatmap)
     time_sequential = time.time() - start
-    print(f"✓ Time: {time_sequential:.3f}s ({time_sequential/n_images:.3f}s per image)")
+    print(
+        f"✓ Time: {time_sequential:.3f}s ({time_sequential / n_images:.3f}s per image)"
+    )
 
     # Batch processing
     print(f"\nProcessing {n_images} images with batch processor:")
@@ -119,7 +134,7 @@ def example_2_batch_processing():
     start = time.time()
     heatmaps_batch = processor.process_batch(images)
     time_batch = time.time() - start
-    print(f"✓ Time: {time_batch:.3f}s ({time_batch/n_images:.3f}s per image)")
+    print(f"✓ Time: {time_batch:.3f}s ({time_batch / n_images:.3f}s per image)")
 
     speedup = time_sequential / time_batch
     print(f"\n✓ Speedup: {speedup:.1f}x faster with batching!")
@@ -195,7 +210,7 @@ def example_4_model_optimization():
         with torch.inference_mode():
             model(tensor)
     time_original = time.time() - start
-    print(f"✓ 10 forward passes: {time_original:.3f}s ({time_original/10:.3f}s each)")
+    print(f"✓ 10 forward passes: {time_original:.3f}s ({time_original / 10:.3f}s each)")
 
     # Optimized model
     print("\nOptimized model:")
@@ -206,7 +221,9 @@ def example_4_model_optimization():
         with torch.inference_mode():
             model_opt(tensor)
     time_optimized = time.time() - start
-    print(f"✓ 10 forward passes: {time_optimized:.3f}s ({time_optimized/10:.3f}s each)")
+    print(
+        f"✓ 10 forward passes: {time_optimized:.3f}s ({time_optimized / 10:.3f}s each)"
+    )
 
     speedup = time_original / time_optimized
     print(f"\n✓ Speedup: {speedup:.1f}x faster with optimization!")
@@ -239,7 +256,7 @@ def example_5_cache_management():
         if (i + 1) % 5 == 0:
             stats = cache.stats()
             print(
-                f"After {i+1} images: {stats['num_entries']} entries, "
+                f"After {i + 1} images: {stats['num_entries']} entries, "
                 f"{stats['total_size_mb']:.2f} MB ({stats['utilization']:.1%} full)"
             )
 
@@ -259,7 +276,7 @@ def example_5_cache_management():
 
     print(f"✓ Cache hits: {hits}")
     print(f"✓ Cache misses: {misses}")
-    print(f"  Hit rate: {hits/(hits+misses):.1%}")
+    print(f"  Hit rate: {hits / (hits + misses):.1%}")
 
     # Cleanup
     cache.clear()

@@ -1,14 +1,16 @@
 """Demonstrate detailed model evaluation with confusion matrix and per-class metrics.
 
 This example demonstrates:
-- Enable confusion matrix logging during training
-- Compute per-class precision, recall, F1
-- Generate classification report after training
-- Visualize results
+- Enabling automatic confusion-matrix logging via ``LoggingConfig(..., log_confusion_matrix=True)``
+- Inspecting the model via ``model.summary()``
+- Computing per-class precision, recall, and F1 score on the test split
+- Rendering and saving a confusion matrix figure
 
 Usage:
-    python examples/detailed_evaluation.py
+    python examples/logging_inference/detailed_evaluation.py
 """
+
+from __future__ import annotations
 
 import torch
 from torchmetrics import ConfusionMatrix
@@ -34,14 +36,12 @@ def print_classification_report(
     class_names: list[str],
     num_classes: int,
 ):
-    """Print a classification report with per-class metrics."""
-    precision = MulticlassPrecision(num_classes=num_classes, average=None)
-    recall = MulticlassRecall(num_classes=num_classes, average=None)
-    f1 = MulticlassF1Score(num_classes=num_classes, average=None)
-
-    prec_values = precision(y_pred, y_true)
-    rec_values = recall(y_pred, y_true)
-    f1_values = f1(y_pred, y_true)
+    """Print a classification report with per-class and aggregate metrics."""
+    prec_values = MulticlassPrecision(num_classes=num_classes, average=None)(
+        y_pred, y_true
+    )
+    rec_values = MulticlassRecall(num_classes=num_classes, average=None)(y_pred, y_true)
+    f1_values = MulticlassF1Score(num_classes=num_classes, average=None)(y_pred, y_true)
 
     print("\nClassification Report")
     print("=" * 70)
@@ -54,40 +54,22 @@ def print_classification_report(
         )
 
     print("-" * 70)
-
-    # Macro averages
-    macro_prec = MulticlassPrecision(num_classes=num_classes, average="macro")
-    macro_rec = MulticlassRecall(num_classes=num_classes, average="macro")
-    macro_f1 = MulticlassF1Score(num_classes=num_classes, average="macro")
-
-    print(
-        f"{'Macro Avg':<20} {macro_prec(y_pred, y_true):>12.4f} "
-        f"{macro_rec(y_pred, y_true):>12.4f} {macro_f1(y_pred, y_true):>12.4f}"
-    )
-
-    # Weighted averages
-    weighted_prec = MulticlassPrecision(num_classes=num_classes, average="weighted")
-    weighted_rec = MulticlassRecall(num_classes=num_classes, average="weighted")
-    weighted_f1 = MulticlassF1Score(num_classes=num_classes, average="weighted")
-
-    print(
-        f"{'Weighted Avg':<20} {weighted_prec(y_pred, y_true):>12.4f} "
-        f"{weighted_rec(y_pred, y_true):>12.4f} {weighted_f1(y_pred, y_true):>12.4f}"
-    )
+    for label, avg in [("Macro Avg", "macro"), ("Weighted Avg", "weighted")]:
+        p = MulticlassPrecision(num_classes=num_classes, average=avg)(y_pred, y_true)
+        r = MulticlassRecall(num_classes=num_classes, average=avg)(y_pred, y_true)
+        f1 = MulticlassF1Score(num_classes=num_classes, average=avg)(y_pred, y_true)
+        print(f"{label:<20} {p:>12.4f} {r:>12.4f} {f1:>12.4f}")
 
 
 def print_confusion_matrix(cm: torch.Tensor, class_names: list[str]):
     """Print confusion matrix in text format."""
     print("\nConfusion Matrix")
     print("=" * 70)
-
-    # Header
     print(f"{'':>12}", end="")
     for name in class_names:
         print(f"{name[:8]:>10}", end="")
     print()
 
-    # Rows
     for i, name in enumerate(class_names):
         print(f"{name:<12}", end="")
         for j in range(len(class_names)):
@@ -96,7 +78,6 @@ def print_confusion_matrix(cm: torch.Tensor, class_names: list[str]):
 
 
 def main():
-    # CIFAR-10 class names
     class_names = [
         "airplane",
         "automobile",
@@ -111,7 +92,6 @@ def main():
     ]
     num_classes = len(class_names)
 
-    # Data
     data = ImageDataModule(
         data_dir="./data",
         dataset_name="CIFAR10",
@@ -120,7 +100,6 @@ def main():
         num_workers=4,
     )
 
-    # Configure metrics with multiple evaluation metrics
     metrics = [
         MetricConfig(
             name="accuracy",
@@ -160,7 +139,6 @@ def main():
         ),
     ]
 
-    # Model with confusion matrix logging enabled
     model = ImageClassifier(
         backbone="resnet18",
         num_classes=num_classes,
@@ -168,84 +146,59 @@ def main():
         logging_config=LoggingConfig(
             log_learning_rate=True,
             log_gradient_norm=False,
-            log_confusion_matrix=True,  # Enable confusion matrix logging
+            log_confusion_matrix=True,
         ),
         lr=1e-3,
         scheduler="cosine",
+        compile_model="auto",
     )
+    print(model.summary()["formatted"])
 
-    # Trainer
     trainer = AutoTrainer(
-        max_epochs=5,  # Short training for demo
+        max_epochs=5,
         accelerator="auto",
         logger=[
             LoggerConfig(backend="tensorboard", params={"save_dir": "logs/evaluation"}),
         ],
         checkpoint_monitor="val/accuracy",
         checkpoint_mode="max",
+        tuner_config=False,
     )
 
-    # Train
-    print("=" * 70)
-    print("Training...")
-    print("=" * 70)
     trainer.fit(model, datamodule=data)
-
-    # Evaluate on test set
-    print("\n" + "=" * 70)
-    print("Evaluating on test set...")
-    print("=" * 70)
     trainer.test(model, datamodule=data)
 
-    # Detailed evaluation
-    print("\n" + "=" * 70)
-    print("Detailed Evaluation")
-    print("=" * 70)
-
-    model.eval()
-    device = next(model.parameters()).device
+    # Detailed per-class evaluation using model.predict()
     data.setup("test")
-
-    # Collect all predictions
     all_preds = []
     all_targets = []
 
-    with torch.inference_mode():
-        for batch in data.test_dataloader():
-            x, y = batch
-            x = x.to(device)
-            logits = model(x)
-            preds = logits.argmax(dim=-1)
-
-            all_preds.append(preds.cpu())
-            all_targets.append(y)
+    for x, y in data.test_dataloader():
+        logits = model.predict(x)
+        all_preds.append(logits.argmax(dim=-1).cpu())
+        all_targets.append(y)
 
     y_pred = torch.cat(all_preds)
     y_true = torch.cat(all_targets)
 
-    # Print classification report
     print_classification_report(y_true, y_pred, class_names, num_classes)
 
-    # Compute and print confusion matrix
-    cm = ConfusionMatrix(task="multiclass", num_classes=num_classes)
-    confusion = cm(y_pred, y_true)
+    confusion = ConfusionMatrix(task="multiclass", num_classes=num_classes)(
+        y_pred, y_true
+    )
     print_confusion_matrix(confusion, class_names)
 
-    # Overall accuracy
     accuracy = (y_pred == y_true).float().mean()
-    print(f"\nOverall Accuracy: {accuracy:.4f}")
-    print(f"Total samples: {len(y_true)}")
+    print(f"\nOverall Accuracy: {accuracy:.4f} ({len(y_true)} samples)")
 
-    # Save confusion matrix to file
     try:
         import matplotlib
 
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
 
-        fig, ax = plt.subplots(figsize=(12, 10))
+        fig, ax = plt.subplots(figsize=(10, 8))
         cm_np = confusion.numpy()
-
         im = ax.imshow(cm_np, cmap="Blues")
         ax.set_xticks(range(num_classes))
         ax.set_yticks(range(num_classes))
@@ -255,7 +208,6 @@ def main():
         ax.set_ylabel("True")
         ax.set_title("Confusion Matrix")
 
-        # Add text annotations
         for i in range(num_classes):
             for j in range(num_classes):
                 ax.text(
@@ -270,12 +222,10 @@ def main():
         fig.colorbar(im, ax=ax)
         plt.tight_layout()
         plt.savefig("confusion_matrix.png", dpi=150)
-        print("\nConfusion matrix saved to: confusion_matrix.png")
-        plt.close()
+        plt.close(fig)
+        print("Confusion matrix saved to: confusion_matrix.png")
     except ImportError:
-        print(
-            "\nInstall matplotlib to save confusion matrix image: pip install matplotlib"
-        )
+        print("Install matplotlib to save confusion_matrix.png: pip install matplotlib")
 
 
 if __name__ == "__main__":

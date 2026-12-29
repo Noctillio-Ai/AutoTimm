@@ -32,13 +32,15 @@ pip install autotimm[onnx]
 
 ### Basic Export
 
+`export_to_onnx()` automatically unwraps `torch.compile` (`_orig_mod`) wrappers and embeds self-describing metadata in `metadata_props["autotimm_metadata"]`:
+
 ```python
 import autotimm as at  # recommended alias
-from autotimm import ImageClassifier, export_to_onnx
+from autotimm import ImageClassifier, export_to_onnx, load_export_metadata
 import torch
 
-# Load trained model
-model = ImageClassifier.load_from_checkpoint("model.ckpt", compile_model=False)
+# Load trained model (no manual compile_model=False required)
+model = ImageClassifier.load_from_checkpoint("model.ckpt")
 
 # Export to ONNX
 example_input = torch.randn(1, 3, 224, 224)
@@ -47,6 +49,9 @@ export_to_onnx(
     "model.onnx",
     example_input=example_input
 )
+
+# Read back embedded metadata (class_names, image_size, data_config, etc.)
+meta = load_export_metadata("model.onnx")
 ```
 
 ### Convenience Method
@@ -73,10 +78,10 @@ outputs = session.run(None, {input_name: image})
 
 ## CLI Export (Quickest)
 
-Export directly from the command line without writing Python:
+Export directly from the command line using `autotimm export-onnx` (or `python -m autotimm.export.export_onnx`):
 
 ```bash
-python -m autotimm.export.export_onnx \
+autotimm export-onnx \
     --checkpoint logs/run_1/checkpoints/best.ckpt \
     --output model.onnx \
     --task-class ImageClassifier \
@@ -87,21 +92,22 @@ Additional options:
 
 ```bash
 # With graph simplification and custom opset
-python -m autotimm.export.export_onnx \
+autotimm export-onnx \
     --checkpoint checkpoint.ckpt \
     --output model.onnx \
     --task-class ObjectDetector \
+    --input-size 640 \
     --opset-version 17 \
     --simplify
 
 # With explicit hparams file
-python -m autotimm.export.export_onnx \
+autotimm export-onnx \
     --checkpoint checkpoint.ckpt \
     --output model.onnx \
     --hparams-yaml logs/run_1/hparams.yaml
 ```
 
-The CLI auto-detects `image_size` from model hparams when available, so `--input-size` is optional if the checkpoint was saved with hparams.
+Input size resolution order: explicit `--input-size` flag > checkpoint/YAML hparams > `224`. Explicit `--input-size` is always honored when provided.
 
 ## Export Methods
 
@@ -200,9 +206,22 @@ export_to_onnx(
 )
 ```
 
+## Embedded Export Metadata
+
+Every ONNX file exported by AutoTimm embeds JSON metadata under `metadata_props["autotimm_metadata"]`, including `task_class`, `backbone`/`model_name`, `num_classes`, `class_names`, `image_size`, `data_config` (`mean`, `std`, `interpolation`, `crop_pct`, `input_size`), and `autotimm_version`.
+
+Read it back with `load_export_metadata()`:
+
+```python
+from autotimm import load_export_metadata
+
+meta = load_export_metadata("model.onnx")
+print(meta["class_names"], meta["image_size"], meta["data_config"])
+```
+
 ## Validation
 
-Verify the exported model matches the original:
+Verify the exported model matches the original (`validate_onnx_export()` works with classification, segmentation, detection models with multi-level outputs, and GPU models):
 
 ```python
 from autotimm.export import validate_onnx_export
@@ -249,15 +268,20 @@ model.to_onnx("segmentor.onnx")
 
 ### Object Detection
 
-Detection models automatically flatten their list outputs into named tensors for ONNX compatibility:
+Detection models automatically flatten their list outputs into named tensors for ONNX compatibility. Both FCOS (`detection_arch="fcos"`) and YOLOX-head (`detection_arch="yolox"`) `ObjectDetector` models are supported:
 
 ```python
 from autotimm import ObjectDetector
 
+# FCOS detector
 model = ObjectDetector(backbone="resnet50", num_classes=80)
 model.to_onnx("detector.onnx", example_input=torch.randn(1, 3, 640, 640))
-
 # Outputs: cls_l0..cls_l4, reg_l0..reg_l4, ctr_l0..ctr_l4 (15 tensors)
+
+# YOLOX-head detector with any timm backbone
+yolox_backbone = ObjectDetector(backbone="resnet50", num_classes=80, detection_arch="yolox")
+yolox_backbone.to_onnx("detector_yolox.onnx", example_input=torch.randn(1, 3, 640, 640))
+# Outputs: cls_l0..cls_l4, reg_l0..reg_l4 (10 tensors)
 ```
 
 ### Instance Segmentation
@@ -373,7 +397,7 @@ pip install onnx onnxruntime onnxscript
 
 - Try a lower opset version: `opset_version=14`
 - Ensure model is in eval mode: `model.eval()`
-- Disable `torch.compile`: `compile_model=False`
+- Note: `torch.compile` (`_orig_mod`) wrappers are unwrapped automatically by `export_to_onnx()`; only set `compile_model=False` if exporting directly via raw `torch.onnx.export()` without AutoTimm's wrapper.
 
 **3. Outputs don't match original model**
 
@@ -493,18 +517,27 @@ print(f"Predicted class: {predicted_class}")
 
 ### End-to-End: Checkpoint → ONNX → TensorRT
 
+Use `autotimm-flow tensorrt-convert` to convert ONNX models (including models with dynamic batch dimensions) to TensorRT engines. Whenever an ONNX input has dynamic axes (`-1`), `tensorrt-convert` automatically attaches a TensorRT `IOptimizationProfile` configured with `--max-batch-size` (default `8`):
+
 ```bash
 # Step 1: Export checkpoint to ONNX
-python -m autotimm.export.export_onnx \
+autotimm export-onnx \
     --checkpoint best.ckpt \
     --output model.onnx \
     --task-class ImageClassifier
 
-# Step 2: Convert ONNX to TensorRT (via trtexec CLI)
+# Step 2: Convert ONNX to TensorRT with dynamic-batch optimization profile
+autotimm-flow tensorrt-convert \
+    --onnx model.onnx \
+    --output model.engine \
+    --workspace-gb 1 \
+    --max-batch-size 8
+
+# Or via trtexec CLI
 trtexec --onnx=model.onnx --saveEngine=model.engine --fp16
 ```
 
-`trtexec` ships with the TensorRT installation and is the simplest way to convert without writing Python.
+`autotimm-flow tensorrt-convert` (or `python -m autotimm.flow.tensorrt_convert`) handles dynamic batch profiles automatically; `trtexec` is also available when shipped with your TensorRT installation.
 
 ### Performance Comparison
 

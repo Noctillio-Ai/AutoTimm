@@ -1,47 +1,42 @@
-# Logging, Inference & Utilities
+# Logging, Inference & Discovery Examples
 
-Experiment tracking, model inference, and utility examples.
+Experiment tracking, production inference, detailed evaluation, and backbone discovery examples.
 
-## Logging & Tracking (3 examples)
+## Logging & Evaluation (2 examples)
 
-- **`multiple_loggers.py`** - TensorBoard + CSV logging simultaneously
-- **`mlflow_tracking.py`** - MLflow experiment tracking
-- **`detailed_evaluation.py`** - Confusion matrix and per-class metrics
+| Script | Description |
+|--------|-------------|
+| `multiple_loggers.py` | Combine TensorBoard, CSV, MLflow, and Weights & Biases loggers with `LoggerManager` |
+| `detailed_evaluation.py` | Confusion matrix logging (`LoggingConfig`), per-class precision/recall/F1 report |
 
 ## Inference (4 examples)
 
-- **`inference.py`** - Model inference and batch prediction
-- **`inference_without_metrics.py`** - Production-ready inference
-- **`detection_inference.py`** - Object detection inference and visualization
-- **`segmentation_inference.py`** - Semantic segmentation inference
+| Script | Description |
+|--------|-------------|
+| `inference.py` | Inference-only (`metrics=None`) & training (`metrics="default"`), `model.summary()`, direct `model.predict(image_or_path, return_probs=True)`, portable checkpoint loading, batch CSV export |
+| `detection_inference.py` | Direct raw-image `ObjectDetector.predict()`, bounding-box visualization, JSON/CSV export |
+| `segmentation_inference.py` | Direct raw-image `SemanticSegmentor.predict()` (upsampled masks & logits), color overlays, PNG/JSON export, legend creation |
+| `multilabel_inference.py` | Multi-label `ImageClassifier` inference with sigmoid probabilities, thresholding, and CSV export |
 
-## Utilities (1 example)
+## Discovery (1 example)
 
-- **`backbone_discovery.py`** - Explore and compare timm backbones
+| Script | Description |
+|--------|-------------|
+| `backbone_discovery.py` | Explore timm backbones, HF Hub models, YOLOX variants, optimizers, schedulers, and transform presets |
 
 ## Quick Start
 
 ```bash
-# Experiment tracking with MLflow
-python logging_inference/mlflow_tracking.py
+# Experiment tracking (TensorBoard, CSV, MLflow, W&B)
+python examples/logging_inference/multiple_loggers.py
 
-# Model inference
-python logging_inference/inference.py
+# Classification inference (raw images, metrics=None, model.summary())
+python examples/logging_inference/inference.py
 
-# Explore available backbones
-python logging_inference/backbone_discovery.py
+# Explore backbones, optimizers, schedulers, and transform presets
+python examples/logging_inference/backbone_discovery.py
 ```
 
-## Logging Backends
+## See Also
 
-- **TensorBoard** - Real-time training visualization
-- **CSV** - Simple text-based logging
-- **MLflow** - Experiment tracking and model registry
-- **Weights & Biases** - Cloud-based experiment tracking
-
-## Inference Features
-
-- Single image and batch prediction
-- Visualization of results
-- Model export (ONNX, TorchScript)
-- Production-optimized code
+- Older/superseded examples (such as `mlflow_tracking.py`) are archived in [`../deprecated/`](../deprecated/).

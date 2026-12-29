@@ -17,13 +17,16 @@ While visual inspection of heatmaps is helpful, quantitative metrics provide obj
 
 ## Class: `ExplanationMetrics`
 
+`ExplanationMetrics` preprocesses inputs in the same normalized domain as the wrapped `explainer` (using the explainer's preprocessing pipeline), ensuring deletion, insertion, sensitivity, and sanity-check scores accurately match the model's inference domain.
+
 ```python
 import autotimm as at  # recommended alias
 from autotimm.interpretation import ExplanationMetrics, GradCAM
 
 model = ImageClassifier(backbone="resnet50", num_classes=10)
-explainer = GradCAM(model)
-metrics = ExplanationMetrics(model, explainer)
+with GradCAM(model) as explainer:
+    metrics = ExplanationMetrics(model, explainer)
+    result = metrics.deletion(image, steps=50)
 ```
 
 ---

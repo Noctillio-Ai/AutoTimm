@@ -40,18 +40,35 @@ class BaseInterpreter(ABC):
         model: nn.Module,
         target_layer: str | nn.Module | None = None,
         use_cuda: bool = True,
+        device: torch.device | str | None = None,
+        *,
+        _preserve_model_state: bool = False,
     ):
         self.model = model
-        self.model.eval()
+        if not _preserve_model_state:
+            self.model.eval()
 
         # Set device
-        self.device = torch.device(
-            "cuda" if use_cuda and torch.cuda.is_available() else "cpu"
-        )
-        self.model.to(self.device)
+        if device is not None:
+            self.device = torch.device(device)
+        elif _preserve_model_state:
+            model_device = getattr(model, "device", None)
+            if isinstance(model_device, torch.device):
+                self.device = model_device
+            else:
+                try:
+                    self.device = next(model.parameters()).device
+                except StopIteration:
+                    self.device = torch.device("cpu")
+        else:
+            self.device = torch.device(
+                "cuda" if use_cuda and torch.cuda.is_available() else "cpu"
+            )
 
-        # Unwrap torch.compile'd modules so hooks and gradients work correctly
-        self._unwrap_compiled_modules()
+        if not _preserve_model_state:
+            self.model.to(self.device)
+            # Unwrap torch.compile'd modules so hooks and gradients work correctly
+            self._unwrap_compiled_modules()
 
         # Resolve target layer
         self.target_layer = self._resolve_target_layer(target_layer)
@@ -62,15 +79,28 @@ class BaseInterpreter(ABC):
         self._hooks = []
 
     def _unwrap_compiled_modules(self):
-        """Replace any torch.compile'd submodules with their originals.
+        """Replace any torch.compile'd model or submodules with their originals.
 
         Compiled modules may not propagate gradients to non-parameter leaf
         tensors and may not fire forward/backward hooks correctly.
         """
-        for name, module in self.model.named_children():
-            orig = getattr(module, "_orig_mod", None)
-            if orig is not None:
-                setattr(self.model, name, orig)
+        orig_top = getattr(self.model, "_orig_mod", None)
+        if isinstance(orig_top, nn.Module):
+            self.model = orig_top
+
+        def _unwrap_recursive(parent: nn.Module, visited: set[int]) -> None:
+            parent_id = id(parent)
+            if parent_id in visited:
+                return
+            visited.add(parent_id)
+            for name, child in list(parent.named_children()):
+                orig = getattr(child, "_orig_mod", None)
+                if isinstance(orig, nn.Module):
+                    setattr(parent, name, orig)
+                    child = orig
+                _unwrap_recursive(child, visited)
+
+        _unwrap_recursive(self.model, set())
 
     def _resolve_target_layer(self, target_layer: str | nn.Module | None) -> nn.Module:
         """
@@ -105,7 +135,7 @@ class BaseInterpreter(ABC):
         target_layer = None
 
         # Search for last Conv2d layer
-        for name, module in self.model.named_modules():
+        for _, module in self.model.named_modules():
             if isinstance(module, nn.Conv2d):
                 target_layer = module
 
@@ -136,25 +166,29 @@ class BaseInterpreter(ABC):
         try:
             for part in parts:
                 module = getattr(module, part)
-        except AttributeError:
+        except AttributeError as exc:
             raise AttributeError(
                 f"Layer '{name}' not found in model. "
                 f"Available layers: {list(dict(self.model.named_modules()).keys())}"
-            )
+            ) from exc
 
         return module
 
     def _register_hooks(self):
-        """Register forward and backward hooks to capture activations and gradients."""
+        """Register forward hook and tensor grad hook to capture activations and gradients."""
+        self.activations = None
+        self.gradients = None
+
+        def save_grad(grad):
+            self.gradients = grad.detach()
 
         def forward_hook(module, input, output):
-            self.activations = output.detach()
-
-        def backward_hook(module, grad_input, grad_output):
-            self.gradients = grad_output[0].detach()
+            tensor = output[0] if isinstance(output, (tuple, list)) else output
+            self.activations = tensor.detach()
+            if isinstance(tensor, torch.Tensor) and tensor.requires_grad:
+                tensor.register_hook(save_grad)
 
         self._hooks.append(self.target_layer.register_forward_hook(forward_hook))
-        self._hooks.append(self.target_layer.register_full_backward_hook(backward_hook))
 
     def _remove_hooks(self):
         """Remove all registered hooks."""
@@ -182,17 +216,18 @@ class BaseInterpreter(ABC):
         # Convert to PIL Image if numpy array
         if isinstance(image, np.ndarray):
             if image.dtype in [np.float32, np.float64]:
-                if image.max() <= 1.0:
-                    image = (image * 255).astype(np.uint8)
+                if image.max() <= 1.0 and image.min() >= 0.0:
+                    image = (np.clip(image, 0.0, 1.0) * 255).astype(np.uint8)
                 else:
-                    image = image.astype(np.uint8)
+                    image = np.clip(image, 0, 255).astype(np.uint8)
             image = Image.fromarray(image)
 
-        # If already a tensor, just ensure correct shape and device
+        # If already a tensor, detach & clone so caller tensors are never mutated
         if isinstance(image, torch.Tensor):
-            if image.ndim == 3:
-                image = image.unsqueeze(0)
-            return image.to(self.device)
+            tensor = image.detach().clone()
+            if tensor.ndim == 3:
+                tensor = tensor.unsqueeze(0)
+            return tensor.to(self.device)
 
         # 1. Try model.preprocess() — uses backbone-specific transforms
         if hasattr(self.model, "preprocess"):
@@ -201,6 +236,10 @@ class BaseInterpreter(ABC):
                 return tensor.to(self.device)
             except Exception:
                 pass
+
+        # Ensure RGB PIL image for 3-channel normalization fallbacks
+        if isinstance(image, Image.Image) and image.mode != "RGB":
+            image = image.convert("RGB")
 
         # 2. Try building transforms from the model's backbone data config
         try:
@@ -297,6 +336,15 @@ class BaseInterpreter(ABC):
         """
         self._remove_hooks()  # Remove old hooks
         self.target_layer = self._resolve_target_layer(target_layer)
+
+    def __enter__(self):
+        """Enter context manager."""
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """Remove hooks when exiting context manager."""
+        self._remove_hooks()
+        return False
 
     def __del__(self):
         """Cleanup hooks on deletion."""

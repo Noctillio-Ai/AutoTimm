@@ -73,7 +73,7 @@ def _should_skip(current: str) -> bool:
 
 def _read_cache() -> str | None:
     try:
-        data = json.loads(_cache_file().read_text())
+        data = json.loads(_cache_file().read_text(encoding="utf-8"))
         if time.time() - float(data["checked_at"]) < CACHE_TTL_SECONDS:
             return str(data["latest"])
     except Exception:
@@ -85,7 +85,10 @@ def _write_cache(latest: str) -> None:
     try:
         path = _cache_file()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"checked_at": time.time(), "latest": latest}))
+        path.write_text(
+            json.dumps({"checked_at": time.time(), "latest": latest}),
+            encoding="utf-8",
+        )
     except Exception:
         pass
 

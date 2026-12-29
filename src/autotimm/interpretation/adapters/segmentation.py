@@ -5,6 +5,12 @@ import numpy as np
 import torch
 from PIL import Image
 
+from autotimm.interpretation._image_utils import (
+    to_display_rgb_uint8,
+    to_rgb_pil,
+    to_rgb_uint8_numpy,
+)
+
 
 def explain_segmentation(
     model: torch.nn.Module,
@@ -54,31 +60,15 @@ def explain_segmentation(
         ...     model, "image.jpg", target_class=5, save_path="segmentation.png"
         ... )
     """
-    from pathlib import Path
-
-    # Load image if path
-    if isinstance(image, (str, Path)):
-        image_path = Path(image)
-        image_pil = Image.open(image_path).convert("RGB")
-        image_np = np.array(image_pil)
-    elif isinstance(image, Image.Image):
-        image_pil = image
-        image_np = np.array(image)
-    elif isinstance(image, np.ndarray):
-        image_np = image
-        if image.dtype == np.float32 or image.dtype == np.float64:
-            if image.max() <= 1.0:
-                image_np = (image * 255).astype(np.uint8)
-        image_pil = Image.fromarray(image_np)
+    # Load image and prepare both explainer input and RGB display array
+    if isinstance(image, torch.Tensor):
+        # Keep detached tensor untouched for model/explainer
+        explainer_input: Image.Image | torch.Tensor = image.detach().clone()
+        image_np = to_display_rgb_uint8(explainer_input)
     else:
-        # Tensor
-        image_tensor = image
-        if image_tensor.ndim == 4:
-            image_tensor = image_tensor.squeeze(0)
-        image_np = (image_tensor.cpu().numpy().transpose(1, 2, 0) * 255).astype(
-            np.uint8
-        )
-        image_pil = Image.fromarray(image_np)
+        image_pil = to_rgb_pil(image)
+        image_np = to_rgb_uint8_numpy(image_pil)
+        explainer_input = image_pil
 
     # Create explainer
     if method.lower() == "gradcam":
@@ -95,35 +85,41 @@ def explain_segmentation(
     # Get prediction
     model.eval()
     with torch.inference_mode():
-        input_tensor = explainer._preprocess_image(image_pil)
+        input_tensor = explainer._preprocess_image(explainer_input)
         seg_output = model(input_tensor)
 
     # Parse segmentation output
     if isinstance(seg_output, dict):
-        logits = seg_output.get("logits", seg_output.get("output", seg_output))
+        logits = seg_output.get(
+            "logits", seg_output.get("output", next(iter(seg_output.values())))
+        )
     else:
         logits = seg_output
 
-    # Get predicted mask
-    probs = torch.softmax(logits, dim=1)
-    prediction = logits.argmax(dim=1).squeeze().cpu().numpy()
-
-    # Determine target class
-    if target_class is None:
-        # Use most frequent class (excluding background)
-        unique, counts = np.unique(prediction, return_counts=True)
-        # Sort by count
-        sorted_idx = np.argsort(-counts)
-        # Find first non-zero class
-        for idx in sorted_idx:
-            if unique[idx] != 0:  # Assuming 0 is background
-                target_class = int(unique[idx])
-                break
+    # Get predicted mask and probabilities
+    if logits.shape[1] == 1:
+        probs = torch.sigmoid(logits)
+        prediction = (probs[0, 0] >= 0.5).long().cpu().numpy()
         if target_class is None:
-            target_class = int(unique[sorted_idx[0]])
+            target_class = 0
+    else:
+        probs = torch.softmax(logits, dim=1)
+        prediction = logits.argmax(dim=1)[0].cpu().numpy()
+
+        # Determine target class
+        if target_class is None:
+            # Use most frequent class (excluding background)
+            unique, counts = np.unique(prediction, return_counts=True)
+            sorted_idx = np.argsort(-counts)
+            for idx in sorted_idx:
+                if unique[idx] != 0:  # Assuming 0 is background
+                    target_class = int(unique[idx])
+                    break
+            if target_class is None:
+                target_class = int(unique[sorted_idx[0]])
 
     # Generate heatmap for target class
-    heatmap = explainer.explain(image_pil, target_class=target_class)
+    heatmap = explainer.explain(explainer_input, target_class=target_class)
 
     # Prepare results
     results = {
@@ -170,16 +166,27 @@ def _compute_uncertainty(
         Uncertainty map as numpy array
     """
     if method == "entropy":
-        # Entropy: -sum(p * log(p))
         eps = 1e-10
-        entropy = -torch.sum(probs * torch.log(probs + eps), dim=1)
-        uncertainty = entropy.squeeze().cpu().numpy()
+        if probs.shape[1] == 1:
+            # Binary entropy: -(p log p + (1-p) log(1-p))
+            p = probs.clamp(eps, 1.0 - eps)
+            entropy = -(p * torch.log(p) + (1.0 - p) * torch.log(1.0 - p))
+            uncertainty = entropy[0, 0].cpu().numpy()
+        else:
+            # Multi-class entropy: -sum(p * log(p))
+            entropy = -torch.sum(probs * torch.log(probs + eps), dim=1)
+            uncertainty = entropy[0].cpu().numpy()
 
     elif method == "margin":
-        # Margin: difference between top-2 probabilities
-        top2_probs = torch.topk(probs, k=2, dim=1)[0]
-        margin = top2_probs[:, 0] - top2_probs[:, 1]
-        uncertainty = (1 - margin).squeeze().cpu().numpy()
+        if probs.shape[1] == 1:
+            # Binary margin: distance from 0.5 decision boundary -> |2p - 1|
+            margin = torch.abs(2.0 * probs - 1.0)
+            uncertainty = (1.0 - margin)[0, 0].cpu().numpy()
+        else:
+            # Margin: difference between top-2 probabilities
+            top2_probs = torch.topk(probs, k=2, dim=1)[0]
+            margin = top2_probs[:, 0] - top2_probs[:, 1]
+            uncertainty = (1.0 - margin)[0].cpu().numpy()
 
     else:
         raise ValueError(f"Unknown uncertainty method: {method}")

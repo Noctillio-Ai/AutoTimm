@@ -46,17 +46,23 @@ class YOLOXPAFPN(nn.Module):
         depth: float = 1.0,
         width: float = 1.0,
         in_features: tuple[str, ...] = ("dark3", "dark4", "dark5"),
-        in_channels: tuple[int, ...] = (256, 512, 1024),
+        in_channels: tuple[int, ...] | None = None,
         depthwise: bool = False,
         act: str = "silu",
     ):
         super().__init__()
         self.in_features = in_features
+        self.depth = depth
+        self.width = width
         Conv = DWConv if depthwise else BaseConv
 
-        # in_channels already represent actual backbone output channels (scaled)
+        # Scale default base channels by width when in_channels is not explicitly given.
+        if in_channels is None:
+            in_channels = tuple(int(c * width) for c in (256, 512, 1024))
+        self.in_channels = tuple(in_channels)
+
         # All PAFPN outputs will have uniform channels (smallest level)
-        self.out_channels = in_channels[0]
+        self.out_channels = self.in_channels[0]
         base_depth = max(round(depth * 3), 1)
 
         # Top-down FPN pathway
@@ -84,12 +90,12 @@ class YOLOXPAFPN(nn.Module):
             act=act,
         )
 
-        # Bottom-up PAN pathway
+        # Bottom-up PAN pathway (matches official Megvii YOLOX)
         # P3 -> P4
         self.bu_conv2 = Conv(in_channels[0], in_channels[0], 3, 2, act=act)
-        # C3 + C4 fusion
+        # P3_down + P4_reduced fusion
         self.C3_n3 = CSPLayer(
-            in_channels[0] + in_channels[1],
+            2 * in_channels[0],
             in_channels[1],
             round(base_depth),
             False,
@@ -99,9 +105,9 @@ class YOLOXPAFPN(nn.Module):
 
         # P4 -> P5
         self.bu_conv1 = Conv(in_channels[1], in_channels[1], 3, 2, act=act)
-        # C4 + C5 fusion
+        # N3_down + P5 fusion
         self.C3_n4 = CSPLayer(
-            in_channels[1] + in_channels[2],
+            2 * in_channels[1],
             in_channels[2],
             round(base_depth),
             False,
@@ -146,17 +152,17 @@ class YOLOXPAFPN(nn.Module):
         P4_upsample = torch.cat([P4_upsample, feat_c3], dim=1)
         P3_out = self.C3_p3(P4_upsample)  # CSP fusion
 
-        # Bottom-up PAN pathway
+        # Bottom-up PAN pathway (matches official Megvii YOLOX)
         # P3 -> P3_down
         P3_downsample = self.bu_conv2(P3_out)
-        # P3_down + P4 -> N3
-        P3_downsample = torch.cat([P3_downsample, P4], dim=1)
+        # P3_down + P4_reduced -> N3
+        P3_downsample = torch.cat([P3_downsample, P4_reduced], dim=1)
         N3 = self.C3_n3(P3_downsample)  # CSP fusion
 
         # N3 -> N3_down
         N3_downsample = self.bu_conv1(N3)
-        # N3_down + feat_c5 -> N4 (use original feat_c5, not reduced P5)
-        N3_downsample = torch.cat([N3_downsample, feat_c5], dim=1)
+        # N3_down + P5 -> N4
+        N3_downsample = torch.cat([N3_downsample, P5], dim=1)
         N4 = self.C3_n4(N3_downsample)  # CSP fusion
 
         # Project all outputs to uniform channels

@@ -93,9 +93,12 @@ For direct CSV dataset usage without DataModules, see [CSV Data Loading API](csv
 
 ### Training
 
-| Class | Description |
-|-------|-------------|
+| Class / Function | Description |
+|------------------|-------------|
 | [AutoTrainer](trainer.md) | Configured PyTorch Lightning Trainer |
+| [TunerConfig](trainer.md#tunerconfig) | Automatic LR and batch size tuning configuration |
+| [validate_compatibility](trainer.md#validate_compatibility) | Validate model and DataModule compatibility (`num_classes`, `ignore_index`) |
+| [AutoTimmCLI](cli.md) | Unified CLI (`fit`/`validate`/`test`/`predict`, `export-onnx`, `export-jit`, `interpret`) |
 
 ## Configuration Classes
 
@@ -181,6 +184,8 @@ For direct CSV dataset usage without DataModules, see [CSV Data Loading API](csv
 | [count_parameters](utils.md#autotimm.count_parameters) | Count model parameters |
 | [list_optimizers](utils.md#autotimm.list_optimizers) | List available optimizers |
 | [list_schedulers](utils.md#autotimm.list_schedulers) | List available schedulers |
+| [validate_compatibility](trainer.md#validate_compatibility) | Check model/DataModule `num_classes` and `ignore_index` compatibility |
+| [load_export_metadata](export.md#load_export_metadata) | Read embedded AutoTimm metadata from exported `.onnx` or `.pt` models |
 
 ## Quick Links
 

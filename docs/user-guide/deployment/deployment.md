@@ -42,13 +42,15 @@ TorchScript serializes PyTorch models for deployment without Python dependencies
 
 ### Quick Example
 
+AutoTimm's export helpers automatically unwrap `torch.compile` (`_orig_mod`) wrappers and embed self-describing metadata (`task_class`, `backbone`, `num_classes`, `class_names`, `image_size`, `data_config`, `autotimm_version`) into TorchScript `_extra_files["autotimm_metadata.json"]` and ONNX `metadata_props["autotimm_metadata"]`:
+
 ```python
 import autotimm as at  # recommended alias
-from autotimm import ImageClassifier, export_to_torchscript
+from autotimm import ImageClassifier, export_to_torchscript, load_export_metadata
 import torch
 
-# Load trained model
-model = ImageClassifier.load_from_checkpoint("model.ckpt", compile_model=False)
+# Load trained model (compiled checkpoints load & export cleanly without compile_model=False)
+model = ImageClassifier.load_from_checkpoint("model.ckpt")
 
 # Export to TorchScript
 example_input = torch.randn(1, 3, 224, 224)
@@ -57,6 +59,9 @@ export_to_torchscript(
     "model.pt",
     example_input=example_input
 )
+
+# Inspect embedded metadata
+metadata = load_export_metadata("model.pt")
 ```
 
 ### Loading and Inference
@@ -86,19 +91,21 @@ ONNX provides cross-platform compatibility with runtimes like ONNX Runtime, Tens
 ### Quick Example
 
 ```python
-from autotimm import ImageClassifier, export_to_onnx
+from autotimm import ImageClassifier, export_to_onnx, load_export_metadata
 import torch
 
-# Load trained model
-model = ImageClassifier.load_from_checkpoint("model.ckpt", compile_model=False)
+# Load trained model (compiled models are unwrapped automatically during export)
+model = ImageClassifier.load_from_checkpoint("model.ckpt")
 
-# Export to ONNX
+# Export to ONNX (embeds metadata in metadata_props["autotimm_metadata"])
 example_input = torch.randn(1, 3, 224, 224)
 export_to_onnx(
     model,
     "model.onnx",
     example_input=example_input
 )
+
+metadata = load_export_metadata("model.onnx")
 ```
 
 ### Convenience Method

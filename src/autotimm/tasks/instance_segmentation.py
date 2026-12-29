@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import getpass
-from contextlib import contextmanager
+from collections.abc import Callable
 from typing import Any
 
 import pytorch_lightning as pl
@@ -15,9 +15,9 @@ from torchvision import ops
 
 from autotimm.core.backbone import (
     FeatureBackboneConfig,
-    create_feature_backbone,
     get_feature_channels,
 )
+from autotimm.core.logging import logger
 from autotimm.core.metrics import LoggingConfig, MetricConfig, MetricManager
 from autotimm.core.utils import seed_everything
 from autotimm.data.transform_config import TransformConfig
@@ -28,22 +28,32 @@ from autotimm.tasks._fcos_targets import (
     compute_fcos_detection_loss,
     decode_fcos_detections,
 )
+from autotimm.tasks._utils import (
+    CompiledCheckpointMixin,
+    _apply_torch_compile,
+    _resolve_metrics_arg,
+    _sanitize_component_hparam,
+    _sanitize_hparam_kwargs,
+    _temporary_eval_mode,
+    _validate_compile_model,
+    _validate_finetuning_args,
+    build_param_groups,
+    create_custom_metric,
+    create_detection_backbone,
+    create_optimizer,
+    create_scheduler,
+    default_metrics_for_task,
+)
 from autotimm.tasks.backbone_freeze_mixin import BackboneFreezeMixin
 from autotimm.tasks.preprocessing_mixin import PreprocessingMixin
 
 
-@contextmanager
-def _temporary_eval_mode(module: nn.Module):
-    """Run inference without leaking an evaluation-mode state change."""
-    was_training = module.training
-    module.eval()
-    try:
-        yield
-    finally:
-        module.train(was_training)
-
-
-class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule):
+class InstanceSegmentor(
+    PreprocessingMixin,
+    BackboneFreezeMixin,
+    CompiledCheckpointMixin,
+    pl.LightningModule,
+):
     """End-to-end instance segmentation model.
 
     Combines FCOS-style detection with per-instance mask prediction.
@@ -65,17 +75,21 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
             - A string from the loss registry (e.g., 'mask')
             - An instance of nn.Module (custom loss)
             - None (uses MaskLoss)
-        metrics: A :class:`MetricManager` instance or list of :class:`MetricConfig`
-            objects. Optional - if not provided, uses MeanAveragePrecision with mask support.
+        metrics: A :class:`MetricManager` instance, list of :class:`MetricConfig`
+            objects, ``"default"``, or ``None`` (defaults to mask ``MeanAveragePrecision``).
         logging_config: Optional :class:`LoggingConfig` for enhanced logging.
         transform_config: Optional :class:`TransformConfig` for unified transform
             configuration. When provided, enables the ``preprocess()`` method
             for inference-time preprocessing using model-specific normalization.
         lr: Learning rate.
         weight_decay: Weight decay for optimizer.
-        optimizer: Optimizer name or dict with 'class' and 'params' keys.
+        optimizer: Optimizer name (any ``torch.optim`` or ``timm.optim`` optimizer),
+            dict with ``"class"`` and ``"params"`` keys, an ``Optimizer`` subclass,
+            or a factory callable ``fn(params) -> Optimizer``.
         optimizer_kwargs: Additional kwargs for the optimizer.
-        scheduler: Scheduler name, dict config, or None for no scheduler.
+        scheduler: Scheduler name (built-in or any ``torch.optim.lr_scheduler`` /
+            ``timm.scheduler`` class name), dict config, a scheduler class,
+            a factory callable ``fn(optimizer) -> Scheduler``, or ``None`` for no scheduler.
         scheduler_kwargs: Extra kwargs forwarded to the LR scheduler.
         fpn_channels: Number of channels in FPN layers.
         head_num_convs: Number of conv layers in detection head branches.
@@ -100,8 +114,10 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         strides: FPN output strides. Default (8, 16, 32, 64, 128) for P3-P7.
         regress_ranges: FCOS regression ranges for each FPN level. Defaults to
             the standard FCOS P3-P7 ranges when ``None``.
-        compile_model: If ``True`` (default), apply ``torch.compile()`` to the backbone, FPN, and heads
-            for faster inference and training. Requires PyTorch 2.0+.
+        compile_model: Whether to apply ``torch.compile()`` to the backbone, FPN, and heads.
+            Accepts ``True`` (default), ``False``, or ``"auto"`` (compile when
+            supported, silently skip on MPS/Windows or on compile errors).
+            Requires PyTorch 2.0+.
         compile_kwargs: Optional dict of kwargs to pass to ``torch.compile()``.
             Common options: ``mode`` (``"default"``, ``"reduce-overhead"``, ``"max-autotune"``),
             ``fullgraph`` (``True``/``False``), ``dynamic`` (``True``/``False``).
@@ -109,6 +125,13 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
             Default is ``42`` for reproducible results.
         deterministic: If ``True`` (default), enables deterministic algorithms in PyTorch for full
             reproducibility (may impact performance). Set to ``False`` for faster training.
+        backbone_lr_mult: Learning rate multiplier applied to backbone parameters
+            relative to ``lr`` (default ``1.0``). Must be ``> 0``.
+        layer_decay: Optional layer-wise learning rate decay factor in ``(0.0, 1.0]``
+            for progressive decay from top layers to shallow layers (default ``None``).
+        warmup_epochs: Number of linear LR warmup epochs (default ``0``, disabled).
+        warmup_start_factor: Initial LR multiplier at the start of warmup in
+            ``(0.0, 1.0]`` (default ``0.01``).
 
     Example:
         >>> model = InstanceSegmentor(
@@ -138,14 +161,21 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         cls_loss_fn: str | nn.Module | None = None,
         reg_loss_fn: str | nn.Module | None = None,
         mask_loss_fn: str | nn.Module | None = None,
-        metrics: MetricManager | list[MetricConfig] | None = None,
+        metrics: MetricManager | list[MetricConfig] | str | None = None,
         logging_config: LoggingConfig | None = None,
         transform_config: TransformConfig | None = None,
         lr: float = 1e-4,
         weight_decay: float = 1e-4,
-        optimizer: str | dict[str, Any] = "adamw",
+        optimizer: (
+            str
+            | dict[str, Any]
+            | type[torch.optim.Optimizer]
+            | Callable[..., torch.optim.Optimizer]
+        ) = "adamw",
         optimizer_kwargs: dict[str, Any] | None = None,
-        scheduler: str | dict[str, Any] | None = "cosine",
+        scheduler: (
+            str | dict[str, Any] | type[Any] | Callable[..., Any] | None
+        ) = "cosine",
         scheduler_kwargs: dict[str, Any] | None = None,
         fpn_channels: int = 256,
         head_num_convs: int = 4,
@@ -164,11 +194,23 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         mask_threshold: float = 0.5,
         strides: tuple[int, ...] = (8, 16, 32, 64, 128),
         regress_ranges: tuple[tuple[int, int], ...] | None = None,
-        compile_model: bool = True,
+        compile_model: bool | str = True,
         compile_kwargs: dict[str, Any] | None = None,
         seed: int | None = None,
         deterministic: bool = True,
+        backbone_lr_mult: float = 1.0,
+        layer_decay: float | None = None,
+        warmup_epochs: int = 0,
+        warmup_start_factor: float = 0.01,
     ):
+        _validate_compile_model(compile_model)
+        _validate_finetuning_args(
+            backbone_lr_mult=backbone_lr_mult,
+            layer_decay=layer_decay,
+            warmup_epochs=warmup_epochs,
+            warmup_start_factor=warmup_start_factor,
+        )
+
         # Seed for reproducibility
         if seed is not None:
             seed_everything(seed, deterministic=deterministic)
@@ -183,19 +225,21 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
 
         # Keep the full config for backbone creation, but normalize the
         # `backbone` local to a plain string so save_hyperparameters() stores
-        # a serializable value for checkpoint round-trips. The FCOS
-        # architecture needs exactly 3 feature levels (C3, C4, C5), so
-        # out_indices is always (2, 3, 4).
+        # a serializable value for checkpoint round-trips.
+        backbone_input = backbone
         if isinstance(backbone, FeatureBackboneConfig):
-            import dataclasses
-
-            backbone_cfg = dataclasses.replace(backbone, out_indices=(2, 3, 4))
             backbone = backbone.model_name
         else:
             backbone = str(backbone)
-            backbone_cfg = FeatureBackboneConfig(
-                model_name=backbone, out_indices=(2, 3, 4)
-            )
+
+        optimizer_input = optimizer
+        optimizer_kwargs_input = optimizer_kwargs
+        scheduler_input = scheduler
+        scheduler_kwargs_input = scheduler_kwargs
+        optimizer = _sanitize_component_hparam(optimizer, default="adamw")
+        optimizer_kwargs = _sanitize_hparam_kwargs(optimizer_kwargs)
+        scheduler = _sanitize_component_hparam(scheduler, default=None)
+        scheduler_kwargs = _sanitize_hparam_kwargs(scheduler_kwargs)
 
         super().__init__()
         self.save_hyperparameters(
@@ -221,10 +265,14 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         self.num_classes = num_classes
         self._lr = lr
         self._weight_decay = weight_decay
-        self._optimizer = optimizer
-        self._optimizer_kwargs = optimizer_kwargs or {}
-        self._scheduler = scheduler
-        self._scheduler_kwargs = scheduler_kwargs or {}
+        self._optimizer = optimizer_input
+        self._optimizer_kwargs = optimizer_kwargs_input or {}
+        self._scheduler = scheduler_input
+        self._scheduler_kwargs = scheduler_kwargs_input or {}
+        self._backbone_lr_mult = backbone_lr_mult
+        self._layer_decay = layer_decay
+        self._warmup_epochs = warmup_epochs
+        self._warmup_start_factor = warmup_start_factor
 
         self.score_thresh = score_thresh
         self.nms_thresh = nms_thresh
@@ -246,11 +294,12 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         else:
             self.regress_ranges = regress_ranges
 
-        # Build model. Use 3 backbone feature levels (C3, C4, C5) which,
+        # Build model. Use 3 backbone feature levels (e.g., C3-C5 for 5-stage
+        # models, or stages 1-3 for 4-stage models like ConvNeXt/Swin) which,
         # combined with 2 extra FPN levels, gives P3-P7 (5 levels total) —
         # matching `strides`/`regress_ranges` above and ObjectDetector's FCOS
         # convention.
-        self.backbone = create_feature_backbone(backbone_cfg)
+        self.backbone, _ = create_detection_backbone(backbone_input)
         in_channels = get_feature_channels(self.backbone)
 
         self.fpn = FPN(
@@ -334,18 +383,10 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
             self.mask_loss_fn = MaskLoss(reduction="mean")
 
         # Initialize metrics
+        metrics = _resolve_metrics_arg(metrics, "instance_segmentation")
         if metrics is None:
             # Default: use mask mAP for validation and test
-            metrics = [
-                MetricConfig(
-                    name="mask_mAP",
-                    backend="torchmetrics",
-                    metric_class="MeanAveragePrecision",
-                    params={"box_format": "xyxy", "iou_type": "segm"},
-                    stages=["val", "test"],
-                    prog_bar=True,
-                ),
-            ]
+            metrics = default_metrics_for_task("instance_segmentation")
 
         if isinstance(metrics, list):
             self._metric_configs = metrics
@@ -368,38 +409,20 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         self.set_backbone_frozen(freeze_backbone)
 
         # Apply torch.compile for optimization (PyTorch 2.0+)
-        # Skip on MPS — the inductor backend generates invalid Metal shaders.
-        # Skip on Windows — the inductor backend requires cl.exe (MSVC) which
-        # is typically unavailable; compilation is deferred so the try/except
-        # at init time cannot catch the error.
-        import sys as _sys
-
-        _mps_available = (
-            hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+        compiled = _apply_torch_compile(
+            {
+                "backbone": self.backbone,
+                "fpn": self.fpn,
+                "detection_head": self.detection_head,
+                "mask_head": self.mask_head,
+            },
+            compile_model=compile_model,
+            compile_kwargs=compile_kwargs,
         )
-        _skip_compile = _mps_available or _sys.platform == "win32"
-        if compile_model and not _skip_compile:
-            try:
-                compile_opts = compile_kwargs or {}
-                self.backbone = torch.compile(self.backbone, **compile_opts)
-                self.fpn = torch.compile(self.fpn, **compile_opts)
-                self.detection_head = torch.compile(self.detection_head, **compile_opts)
-                self.mask_head = torch.compile(self.mask_head, **compile_opts)
-            except Exception as e:
-                import warnings
-
-                warnings.warn(
-                    f"torch.compile failed: {e}. Continuing without compilation. "
-                    f"Ensure you have PyTorch 2.0+ for compile support.",
-                    stacklevel=2,
-                )
-        elif compile_kwargs is not None:
-            import warnings
-
-            warnings.warn(
-                "compile_kwargs is ignored when compile_model=False.",
-                stacklevel=2,
-            )
+        self.backbone = compiled["backbone"]
+        self.fpn = compiled["fpn"]
+        self.detection_head = compiled["detection_head"]
+        self.mask_head = compiled["mask_head"]
 
         # Setup transforms from config (PreprocessingMixin)
         self._setup_transforms(transform_config, task="segmentation")
@@ -431,15 +454,17 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
                         self.val_metrics[config.name] = metric_cls(**config.params)
                     if "test" in config.stages:
                         self.test_metrics[config.name] = metric_cls(**config.params)
-
-    def on_fit_start(self) -> None:
-        """Capture batch_size from the datamodule when training begins."""
-        if (
-            self.trainer is not None
-            and self.trainer.datamodule is not None
-            and hasattr(self.trainer.datamodule, "batch_size")
-        ):
-            self.hparams["batch_size"] = self.trainer.datamodule.batch_size
+                elif config.backend == "custom":
+                    if "val" in config.stages:
+                        self.val_metrics[config.name] = create_custom_metric(
+                            config.metric_class, config.params
+                        )
+                    if "test" in config.stages:
+                        self.test_metrics[config.name] = create_custom_metric(
+                            config.metric_class, config.params
+                        )
+                else:
+                    raise ValueError(f"Unknown metric backend: {config.backend}")
 
     def forward(
         self, images: torch.Tensor
@@ -543,34 +568,54 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         target_masks_batch = torch.cat(all_target_masks, dim=0)  # [total_N, H, W]
         labels_batch = torch.cat(all_labels, dim=0)  # [total_N]
 
-        # ROI Align
-        roi_features = ops.roi_align(
-            feature_map,
-            rois,
-            output_size=(self.roi_pool_size, self.roi_pool_size),
-            spatial_scale=1.0 / 8,  # Assuming P3 has stride 8
-            aligned=True,
-        )
+        # ROI Align: match rois dtype to feature_map, falling back to float32
+        # when the backend lacks a half/bfloat16 roi_align kernel.
+        if feature_map.dtype in (torch.float16, torch.bfloat16) and (
+            feature_map.device.type == "cpu" or feature_map.dtype == torch.bfloat16
+        ):
+            roi_features = ops.roi_align(
+                feature_map.float(),
+                rois.float(),
+                output_size=(self.roi_pool_size, self.roi_pool_size),
+                spatial_scale=1.0 / self.strides[0],
+                aligned=True,
+            ).to(dtype=feature_map.dtype)
+        else:
+            roi_features = ops.roi_align(
+                feature_map,
+                rois.to(dtype=feature_map.dtype),
+                output_size=(self.roi_pool_size, self.roi_pool_size),
+                spatial_scale=1.0 / self.strides[0],
+                aligned=True,
+            )
 
         # Predict masks
-        mask_logits = self.mask_head(
-            roi_features
-        )  # [total_N, num_classes, mask_size, mask_size]
+        mask_logits = self.mask_head(roi_features)  # [total_N, num_classes, H_m, W_m]
 
         # Select masks for ground truth classes
         N = len(labels_batch)
         indices = torch.arange(N, device=device)
-        mask_logits = mask_logits[
-            indices, labels_batch
-        ]  # [total_N, mask_size, mask_size]
+        mask_logits = mask_logits[indices, labels_batch]  # [total_N, H_m, W_m]
+
+        # Safeguard mask_logits spatial size vs (mask_size, mask_size) when
+        # roi_pool_size != mask_size // 2
+        if mask_logits.shape[-2:] != (self.mask_size, self.mask_size):
+            mask_logits = F.interpolate(
+                mask_logits.unsqueeze(1),
+                size=(self.mask_size, self.mask_size),
+                mode="bilinear",
+                align_corners=False,
+            ).squeeze(1)
 
         # Crop each target mask to its ROI box and resize to the mask head's
         # output resolution — the head predicts within the box, so resizing
         # the full-image mask would misalign every training target.
         instance_idx = torch.arange(
-            len(labels_batch), device=device, dtype=rois.dtype
+            len(labels_batch), device=device, dtype=torch.float32
         ).unsqueeze(1)
-        mask_rois = torch.cat([instance_idx, rois[:, 1:]], dim=1)  # [total_N, 5]
+        mask_rois = torch.cat(
+            [instance_idx, rois[:, 1:].float()], dim=1
+        )  # [total_N, 5]
         target_masks_resized = ops.roi_align(
             target_masks_batch.unsqueeze(1).float(),  # each mask is its own "image"
             mask_rois,
@@ -705,7 +750,10 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
 
     def on_validation_epoch_end(self) -> None:
         """Log metrics at end of validation epoch."""
-        is_sanity = getattr(self.trainer, "sanity_checking", False)
+        try:
+            is_sanity = getattr(self.trainer, "sanity_checking", False)
+        except RuntimeError:
+            is_sanity = False
         prefix = "sanity_val" if is_sanity else "val"
 
         for name, metric in self.val_metrics.items():
@@ -713,11 +761,13 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
                 value = metric.compute()
                 if isinstance(value, dict):
                     for k, v in value.items():
+                        if isinstance(v, torch.Tensor) and v.numel() != 1:
+                            continue
                         self.log(f"{prefix}/{name}_{k}", v, prog_bar=(k == "map"))
                 else:
                     self.log(f"{prefix}/{name}", value, prog_bar=True)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning(f"Failed to compute/log validation metric '{name}': {e}")
             metric.reset()
 
     def on_test_epoch_end(self) -> None:
@@ -727,29 +777,34 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
                 value = metric.compute()
                 if isinstance(value, dict):
                     for k, v in value.items():
+                        if isinstance(v, torch.Tensor) and v.numel() != 1:
+                            continue
                         self.log(f"test/{name}_{k}", v)
                 else:
                     self.log(f"test/{name}", value)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning(f"Failed to compute/log test metric '{name}': {e}")
             metric.reset()
 
-    def predict(self, images: torch.Tensor) -> list[dict[str, torch.Tensor]]:
+    def predict(self, images: Any) -> list[dict[str, torch.Tensor]]:
         """Predict instance segmentation for input images.
 
         Args:
-            images: Input images [B, 3, H, W]
+            images: Input tensor ``[B, 3, H, W]`` (or ``[3, H, W]``), PIL Image,
+                numpy array, image path (``str`` / ``Path``), or a sequence thereof.
 
         Returns:
             List of dicts with 'boxes', 'labels', 'scores', 'masks' for each image
         """
+        tensor = self._prepare_predict_tensor(images)
         with _temporary_eval_mode(self), torch.inference_mode():
-            features = self.backbone(images)
+            features = self.backbone(tensor)
             fpn_features = self.fpn(features)
             cls_outputs, reg_outputs, centerness_outputs = self.detection_head(
                 fpn_features
             )
-            img_h, img_w = images.shape[-2:]
+            img_h, img_w = tensor.shape[-2:]
+            device = tensor.device
 
             detections = decode_fcos_detections(
                 cls_outputs,
@@ -782,38 +837,50 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
                             "masks": torch.empty(
                                 (0, img_h, img_w),
                                 dtype=torch.bool,
-                                device=images.device,
+                                device=device,
                             ),
                         }
                     )
                     continue
 
                 batch_indices = torch.full(
-                    (len(boxes), 1), i, dtype=boxes.dtype, device=images.device
+                    (len(boxes), 1), i, dtype=boxes.dtype, device=device
                 )
                 rois = torch.cat([batch_indices, boxes], dim=1)  # [N, 5]
 
-                roi_features = ops.roi_align(
-                    feature_map,
-                    rois,
-                    output_size=(self.roi_pool_size, self.roi_pool_size),
-                    spatial_scale=1.0 / 8,  # Assuming P3 has stride 8
-                    aligned=True,
-                )
+                if feature_map.dtype in (torch.float16, torch.bfloat16) and (
+                    feature_map.device.type == "cpu"
+                    or feature_map.dtype == torch.bfloat16
+                ):
+                    roi_features = ops.roi_align(
+                        feature_map.float(),
+                        rois.float(),
+                        output_size=(self.roi_pool_size, self.roi_pool_size),
+                        spatial_scale=1.0 / self.strides[0],
+                        aligned=True,
+                    ).to(dtype=feature_map.dtype)
+                else:
+                    roi_features = ops.roi_align(
+                        feature_map,
+                        rois.to(dtype=feature_map.dtype),
+                        output_size=(self.roi_pool_size, self.roi_pool_size),
+                        spatial_scale=1.0 / self.strides[0],
+                        aligned=True,
+                    )
 
                 mask_logits = self.mask_head(
                     roi_features
                 )  # [N, num_classes, mask_size, mask_size]
-                indices = torch.arange(len(labels), device=images.device)
+                indices = torch.arange(len(labels), device=device)
                 mask_logits = mask_logits[indices, labels]  # [N, mask_size, mask_size]
 
                 # Paste each ROI mask into its box region (the head predicts
                 # within the box, not over the full image).
-                mask_probs = mask_logits.sigmoid()
+                mask_probs = mask_logits.float().sigmoid()
                 masks = torch.zeros(
                     (len(boxes), img_h, img_w),
                     dtype=torch.bool,
-                    device=images.device,
+                    device=device,
                 )
                 for j in range(len(boxes)):
                     x1 = int(boxes[j, 0].floor().clamp(0, img_w - 1))
@@ -888,7 +955,7 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         from autotimm.export import export_to_onnx
 
         if example_input is None:
-            example_input = torch.randn(1, 3, 224, 224)
+            example_input = torch.randn(1, 3, 224, 224, device=self.device)
 
         if save_path is None:
             import tempfile
@@ -906,7 +973,23 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
 
     def configure_optimizers(self) -> dict:
         """Configure optimizer and learning rate scheduler."""
-        params = filter(lambda p: p.requires_grad, self.parameters())
+        dict_params = (
+            self._optimizer.get("params", {})
+            if isinstance(self._optimizer, dict)
+            else {}
+        )
+        base_lr = dict_params.get("lr", self._optimizer_kwargs.get("lr", self._lr))
+        weight_decay = dict_params.get(
+            "weight_decay",
+            self._optimizer_kwargs.get("weight_decay", self._weight_decay),
+        )
+        params = build_param_groups(
+            self,
+            base_lr=base_lr,
+            weight_decay=weight_decay,
+            backbone_lr_mult=self._backbone_lr_mult,
+            layer_decay=self._layer_decay,
+        )
         optimizer = self._create_optimizer(params)
 
         if self._scheduler is None or self._scheduler == "none":
@@ -917,75 +1000,27 @@ class InstanceSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
 
     def _create_optimizer(self, params) -> torch.optim.Optimizer:
         """Create optimizer from config."""
-        opt_kwargs = {"lr": self._lr, "weight_decay": self._weight_decay}
-        opt_kwargs.update(self._optimizer_kwargs)
-
-        if isinstance(self._optimizer, dict):
-            opt_class_path = self._optimizer["class"]
-            opt_params = self._optimizer.get("params", {})
-            opt_kwargs.update(opt_params)
-            optimizer_cls = self._import_class(opt_class_path)
-            return optimizer_cls(params, **opt_kwargs)
-
-        optimizer_name = self._optimizer.lower()
-        torch_optimizers = {
-            "adamw": torch.optim.AdamW,
-            "adam": torch.optim.Adam,
-            "sgd": torch.optim.SGD,
-            "rmsprop": torch.optim.RMSprop,
-        }
-
-        if optimizer_name in torch_optimizers:
-            return torch_optimizers[optimizer_name](params, **opt_kwargs)
-
-        raise ValueError(f"Unknown optimizer: {self._optimizer}")
+        return create_optimizer(
+            self._optimizer,
+            params,
+            lr=self._lr,
+            weight_decay=self._weight_decay,
+            optimizer_kwargs=self._optimizer_kwargs,
+        )
 
     def _create_scheduler(self, optimizer: torch.optim.Optimizer) -> dict:
         """Create scheduler config from optimizer."""
-        sched_kwargs = self._scheduler_kwargs.copy()
-        interval = sched_kwargs.pop("interval", "step")
-        frequency = sched_kwargs.pop("frequency", 1)
-
-        if isinstance(self._scheduler, dict):
-            sched_class_path = self._scheduler["class"]
-            sched_params = self._scheduler.get("params", {})
-            sched_kwargs.update(sched_params)
-            scheduler_cls = self._import_class(sched_class_path)
-            scheduler = scheduler_cls(optimizer, **sched_kwargs)
-            return {
-                "scheduler": scheduler,
-                "interval": interval,
-                "frequency": frequency,
-            }
-
-        scheduler_name = self._scheduler.lower()
-
-        if scheduler_name == "cosine":
-            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-                optimizer,
-                T_max=sched_kwargs.pop(
-                    "T_max", self.trainer.estimated_stepping_batches
-                ),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "step":
-            scheduler = torch.optim.lr_scheduler.StepLR(
-                optimizer,
-                step_size=sched_kwargs.pop("step_size", 30),
-                **sched_kwargs,
-            )
-        else:
-            raise ValueError(f"Unknown scheduler: {self._scheduler}")
-
-        return {"scheduler": scheduler, "interval": interval, "frequency": frequency}
-
-    def _import_class(self, class_path: str):
-        """Import a class from a fully qualified path."""
-        import importlib
-
-        if "." not in class_path:
-            raise ValueError(f"Class path must be fully qualified, got: {class_path}")
-
-        module_path, class_name = class_path.rsplit(".", 1)
-        module = importlib.import_module(module_path)
-        return getattr(module, class_name)
+        return create_scheduler(
+            self._scheduler,
+            optimizer,
+            module=self,
+            lr=self._lr,
+            scheduler_kwargs=self._scheduler_kwargs,
+            warmup_epochs=self._warmup_epochs,
+            warmup_start_factor=self._warmup_start_factor,
+            default_cosine_interval="step",
+            default_step_size=30,
+            default_milestones=(8, 11),
+            default_plateau_monitor="val/mask_mAP_map",
+            default_plateau_mode="max",
+        )

@@ -189,23 +189,24 @@ def compare_methods(
         titles.append(method.upper())
         results[method] = result
 
-    # Create comparison figure
-    fig = create_comparison_figure(
-        image,
-        heatmaps,
-        titles,
-        layout=layout,
-        colormap=colormap,
-        alpha=alpha,
-        dpi=dpi,
-    )
-
-    # Save if requested
+    # Create and save comparison figure only when save_path is requested,
+    # always closing the figure to prevent matplotlib memory leaks.
     if save_path is not None:
-        fig.savefig(str(save_path), dpi=dpi, bbox_inches="tight")
         import matplotlib.pyplot as plt
 
-        plt.close(fig)
+        fig = create_comparison_figure(
+            image,
+            heatmaps,
+            titles,
+            layout=layout,
+            colormap=colormap,
+            alpha=alpha,
+            dpi=dpi,
+        )
+        try:
+            fig.savefig(str(save_path), dpi=dpi, bbox_inches="tight")
+        finally:
+            plt.close(fig)
 
     return results
 

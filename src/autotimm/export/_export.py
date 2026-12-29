@@ -10,7 +10,9 @@ from __future__ import annotations
 import contextlib
 import importlib
 import inspect
+import json
 import warnings
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -65,20 +67,35 @@ def _get_jit_fn(name: str, fallback_module: str) -> Any:
     return fn
 
 
+def _onnx_supports_dynamo_arg() -> bool:
+    """Return True when ``torch.onnx.export`` accepts a ``dynamo`` parameter."""
+    try:
+        sig = inspect.signature(torch.onnx.export)
+    except (TypeError, ValueError):
+        return False
+    return "dynamo" in sig.parameters
+
+
 def _onnx_uses_dynamo_default() -> bool:
-    """Return True when ``torch.onnx.export`` defaults to the dynamo exporter."""
+    """Return True when ``torch.onnx.export`` defaults to the dynamo exporter and its deps are importable."""
     try:
         sig = inspect.signature(torch.onnx.export)
     except (TypeError, ValueError):
         return False
     dynamo_param = sig.parameters.get("dynamo")
-    return (
+    if not (
         dynamo_param is not None
         and dynamo_param.default is True
         and "dynamic_shapes" in sig.parameters
         and hasattr(torch, "export")
         and hasattr(torch.export, "Dim")
-    )
+    ):
+        return False
+    try:
+        import onnxscript  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 @contextlib.contextmanager
@@ -106,6 +123,34 @@ def _lightning_export_mode(model: nn.Module):
         type(model).trainer = original_trainer
 
 
+def _unwrap_compiled(module: nn.Module) -> nn.Module:
+    """Unwrap a ``torch.compile``-wrapped module if ``_orig_mod`` is present."""
+    while getattr(module, "_orig_mod", None) is not None:
+        module = module._orig_mod
+    return module
+
+
+def _flatten_tensors(output: Any) -> list[torch.Tensor] | None:
+    """Recursively flatten nested tuples/lists of tensors, skipping ``None``.
+
+    Returns ``None`` if *output* is not a tensor or contains an unsupported
+    non-tensor element.
+    """
+    if isinstance(output, torch.Tensor):
+        return [output]
+    if isinstance(output, (tuple, list)):
+        flat: list[torch.Tensor] = []
+        for item in output:
+            if item is None:
+                continue
+            sub = _flatten_tensors(item)
+            if sub is None:
+                return None
+            flat.extend(sub)
+        return flat
+    return None
+
+
 class _ForwardWrapper(nn.Module):
     """Wrapper to export only the forward method, avoiding Lightning module issues.
 
@@ -116,8 +161,8 @@ class _ForwardWrapper(nn.Module):
 
     def __init__(self, model: nn.Module):
         super().__init__()
-        self.backbone = model.backbone
-        self.head = model.head
+        self.backbone = _unwrap_compiled(model.backbone)
+        self.head = _unwrap_compiled(model.head)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         features = self.backbone(x)
@@ -125,21 +170,28 @@ class _ForwardWrapper(nn.Module):
 
 
 class _DetectionForwardWrapper(nn.Module):
-    """Wrapper for FCOS-based detection models that flattens list outputs to named tensors.
+    """Wrapper for ObjectDetector models (FCOS and YOLOX) that flattens list outputs.
 
     ONNX does not support nested list outputs, so this wrapper converts the
-    (cls_outputs, reg_outputs, centerness_outputs) lists into flat named tensors.
+    (cls_outputs, reg_outputs[, centerness_outputs]) lists into flat named tensors.
     """
 
     def __init__(self, model: nn.Module):
         super().__init__()
-        self.backbone = model.backbone
-        self.fpn = model.fpn
-        self.head = model.head
+        self.backbone = _unwrap_compiled(model.backbone)
+        self.fpn = _unwrap_compiled(model.fpn)
+        self.head = _unwrap_compiled(model.head)
+        self.is_yolox = (
+            getattr(model, "detection_arch", "fcos") == "yolox"
+            or type(self.head).__name__ == "YOLOXHead"
+        )
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, ...]:
         features = self.backbone(x)
         fpn_features = self.fpn(features)
+        if self.is_yolox:
+            cls_outputs, reg_outputs = self.head(fpn_features)
+            return (*cls_outputs, *reg_outputs)
         cls_outputs, reg_outputs, centerness_outputs = self.head(fpn_features)
         return (*cls_outputs, *reg_outputs, *centerness_outputs)
 
@@ -153,9 +205,9 @@ class _InstanceDetectionForwardWrapper(nn.Module):
 
     def __init__(self, model: nn.Module):
         super().__init__()
-        self.backbone = model.backbone
-        self.fpn = model.fpn
-        self.detection_head = model.detection_head
+        self.backbone = _unwrap_compiled(model.backbone)
+        self.fpn = _unwrap_compiled(model.fpn)
+        self.detection_head = _unwrap_compiled(model.detection_head)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, ...]:
         features = self.backbone(x)
@@ -172,9 +224,9 @@ class _YOLOXForwardWrapper(nn.Module):
 
     def __init__(self, model: nn.Module):
         super().__init__()
-        self.backbone = model.backbone
-        self.neck = model.neck
-        self.head = model.head
+        self.backbone = _unwrap_compiled(model.backbone)
+        self.neck = _unwrap_compiled(model.neck)
+        self.head = _unwrap_compiled(model.head)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, ...]:
         features = self.backbone(x)
@@ -188,20 +240,142 @@ def _get_detection_output_names(model: nn.Module) -> list[str]:
     model_class_name = type(model).__name__
 
     if model_class_name == "YOLOXDetector":
-        # 3 FPN levels: cls_l0..cls_l2, reg_l0..reg_l2
-        names = []
-        for prefix in ("cls", "reg"):
-            for i in range(3):
-                names.append(f"{prefix}_l{i}")
-        return names
+        num_levels = len(getattr(model, "strides", range(3)))
+        return [
+            f"{prefix}_l{i}" for prefix in ("cls", "reg") for i in range(num_levels)
+        ]
 
-    # FCOS-based: ObjectDetector or InstanceSegmentor
-    # 5 FPN levels: cls_l0..cls_l4, reg_l0..reg_l4, ctr_l0..ctr_l4
-    names = []
-    for prefix in ("cls", "reg", "ctr"):
-        for i in range(5):
-            names.append(f"{prefix}_l{i}")
-    return names
+    raw_head = getattr(model, "head", None)
+    unwrapped_head = _unwrap_compiled(raw_head) if raw_head is not None else None
+    is_yolox = getattr(model, "detection_arch", "fcos") == "yolox" or (
+        unwrapped_head is not None and type(unwrapped_head).__name__ == "YOLOXHead"
+    )
+    num_levels = len(getattr(model, "strides", range(5)))
+    prefixes = ("cls", "reg") if is_yolox else ("cls", "reg", "ctr")
+    return [f"{prefix}_l{i}" for prefix in prefixes for i in range(num_levels)]
+
+
+_EXPORT_METADATA_KEY = "autotimm_metadata"
+_TORCHSCRIPT_METADATA_FILE = "autotimm_metadata.json"
+
+
+def _to_json_safe(value: Any) -> Any:
+    """Convert common Python/NumPy/Torch values into JSON-serializable objects."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, torch.Tensor) and value.ndim == 0:
+        return value.item()
+    if isinstance(value, (list, tuple)):
+        return [_to_json_safe(v) for v in value]
+    if isinstance(value, Mapping):
+        return {str(k): _to_json_safe(v) for k, v in value.items()}
+    return str(value)
+
+
+def _extract_export_metadata(model: nn.Module) -> dict[str, Any]:
+    """Extract self-describing JSON-serializable metadata from a model.
+
+    Collects fields when available: ``task_class``, ``backbone``,
+    ``backbone_name``, ``model_name``, ``num_classes``, ``class_names``,
+    ``image_size``, ``data_config`` (``mean``, ``std``, ``interpolation``,
+    ``crop_pct``, ``input_size``), and ``autotimm_version``.
+    """
+    metadata: dict[str, Any] = {
+        "task_class": type(model).__name__,
+    }
+
+    hparams = getattr(model, "hparams", None)
+    hp: Mapping[str, Any] = hparams if isinstance(hparams, Mapping) else {}
+
+    # Backbone / model identifiers (only string names, never nn.Module objects)
+    for key in ("backbone", "backbone_name", "model_name"):
+        val = hp.get(key)
+        if val is None:
+            attr_val = getattr(model, key, None)
+            if isinstance(attr_val, str):
+                val = attr_val
+        elif not isinstance(val, str) and hasattr(val, "model_name"):
+            val = getattr(val, "model_name", None)
+        if isinstance(val, str) and val:
+            metadata[key] = val
+
+    # num_classes
+    num_classes = getattr(model, "num_classes", None)
+    if not (isinstance(num_classes, int) and not isinstance(num_classes, bool)):
+        hp_nc = hp.get("num_classes")
+        num_classes = (
+            hp_nc if isinstance(hp_nc, int) and not isinstance(hp_nc, bool) else None
+        )
+    if num_classes is not None:
+        metadata["num_classes"] = int(num_classes)
+
+    # class_names
+    class_names = getattr(model, "class_names", None)
+    if class_names is None:
+        class_names = hp.get("class_names")
+    if isinstance(class_names, (list, tuple)) and len(class_names) > 0:
+        metadata["class_names"] = [str(c) for c in class_names]
+
+    # data_config (mean, std, interpolation, crop_pct, input_size)
+    raw_data_config: Any = None
+    get_dc = getattr(model, "get_data_config", None)
+    if callable(get_dc):
+        try:
+            raw_data_config = get_dc()
+        except Exception:
+            raw_data_config = None
+    if not isinstance(raw_data_config, Mapping) or not raw_data_config:
+        raw_data_config = getattr(model, "_data_config", None)
+
+    if isinstance(raw_data_config, Mapping) and raw_data_config:
+        dc: dict[str, Any] = {}
+        for k in ("mean", "std", "interpolation", "crop_pct", "input_size"):
+            if k in raw_data_config and raw_data_config[k] is not None:
+                dc[k] = _to_json_safe(raw_data_config[k])
+        if dc:
+            metadata["data_config"] = dc
+
+    # image_size (direct attr/hparams, transform_config, or data_config input_size)
+    img_size = getattr(model, "image_size", None)
+    if img_size is None:
+        img_size = hp.get("image_size")
+    if img_size is None:
+        tc = getattr(model, "_transform_config", None)
+        if tc is not None:
+            img_size = getattr(tc, "image_size", None)
+    if img_size is None and "data_config" in metadata:
+        input_size = metadata["data_config"].get("input_size")
+        if isinstance(input_size, list) and len(input_size) == 3:
+            h, w = input_size[1], input_size[2]
+            img_size = int(h) if h == w else [int(h), int(w)]
+
+    if isinstance(img_size, int) and not isinstance(img_size, bool):
+        metadata["image_size"] = int(img_size)
+    elif isinstance(img_size, (list, tuple)) and len(img_size) > 0:
+        metadata["image_size"] = [_to_json_safe(v) for v in img_size]
+
+    try:
+        from autotimm import __version__ as autotimm_version
+    except Exception:
+        autotimm_version = "unknown"
+    metadata["autotimm_version"] = str(autotimm_version)
+
+    return metadata
+
+
+def _jit_save_supports_extra_files(jit_save_fn: Any) -> bool:
+    """Return True if *jit_save_fn* accepts an ``_extra_files`` keyword argument."""
+    try:
+        sig = inspect.signature(jit_save_fn)
+    except (TypeError, ValueError):
+        return False
+    return "_extra_files" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
 
 
 def _get_export_wrapper(model: nn.Module) -> nn.Module | None:
@@ -321,7 +495,15 @@ def export_to_torchscript(
         # frozen modules that fail to deserialize with torch.jit.load)
         save_path.parent.mkdir(parents=True, exist_ok=True)
         jit_save = _get_jit_fn("save", "torch.jit._serialization")
-        jit_save(scripted_model, str(save_path))
+        metadata = _extract_export_metadata(model)
+        if metadata and _jit_save_supports_extra_files(jit_save):
+            jit_save(
+                scripted_model,
+                str(save_path),
+                _extra_files={_TORCHSCRIPT_METADATA_FILE: json.dumps(metadata)},
+            )
+        else:
+            jit_save(scripted_model, str(save_path))
 
         # Optimize for inference (in-memory only)
         if optimize:
@@ -474,29 +656,30 @@ def validate_torchscript_export(
     scripted_model.eval()
 
     with torch.inference_mode():
-        original_output = original_model(example_input)
-        scripted_output = scripted_model(example_input)
+        if isinstance(example_input, tuple):
+            original_output = original_model(*example_input)
+            scripted_output = scripted_model(*example_input)
+        else:
+            original_output = original_model(example_input)
+            scripted_output = scripted_model(example_input)
 
-    # Handle different output types
-    if isinstance(original_output, torch.Tensor):
-        return torch.allclose(original_output, scripted_output, rtol=rtol, atol=atol)
-    elif isinstance(original_output, (tuple, list)):
-        if len(original_output) != len(scripted_output):
-            return False
-        return all(
-            (
-                torch.allclose(o, s, rtol=rtol, atol=atol)
-                if isinstance(o, torch.Tensor)
-                else o == s
-            )
-            for o, s in zip(original_output, scripted_output)
-        )
-    else:
+    flat_original = _flatten_tensors(original_output)
+    flat_scripted = _flatten_tensors(scripted_output)
+    if flat_original is None or flat_scripted is None:
         warnings.warn(
             f"Cannot validate output type: {type(original_output)}. "
-            "Manual validation recommended."
+            "Manual validation recommended.",
+            stacklevel=2,
         )
         return False
+
+    if len(flat_original) != len(flat_scripted):
+        return False
+    return all(
+        o.shape == s.shape
+        and torch.allclose(o.detach().cpu(), s.detach().cpu(), rtol=rtol, atol=atol)
+        for o, s in zip(flat_original, flat_scripted)
+    )
 
 
 def export_to_onnx(
@@ -615,6 +798,9 @@ def export_to_onnx(
                     dynamic_shapes=dynamic_shapes,
                 )
             else:
+                legacy_kwargs: dict[str, Any] = {}
+                if _onnx_supports_dynamo_arg():
+                    legacy_kwargs["dynamo"] = False
                 torch.onnx.export(
                     model_to_export,
                     example_input,
@@ -623,6 +809,7 @@ def export_to_onnx(
                     input_names=input_names,
                     output_names=output_names,
                     dynamic_axes=dynamic_axes,
+                    **legacy_kwargs,
                 )
 
         # Optional simplification
@@ -644,6 +831,23 @@ def export_to_onnx(
                         "Using original model.",
                         stacklevel=2,
                     )
+
+        # Embed self-describing AutoTimm metadata into ONNX metadata_props
+        metadata = _extract_export_metadata(model)
+        if HAS_ONNX and metadata and save_path.is_file():
+            onnx_model = onnx.load(str(save_path))
+            meta_json = json.dumps(metadata)
+            existing_prop = next(
+                (p for p in onnx_model.metadata_props if p.key == _EXPORT_METADATA_KEY),
+                None,
+            )
+            if existing_prop is not None:
+                existing_prop.value = meta_json
+            else:
+                prop = onnx_model.metadata_props.add()
+                prop.key = _EXPORT_METADATA_KEY
+                prop.value = meta_json
+            onnx.save(onnx_model, str(save_path))
 
         file_size_mb = save_path.stat().st_size / (1024 * 1024)
         logger.success(f"Model exported to ONNX: {save_path} ({file_size_mb:.1f} MB)")
@@ -727,42 +931,40 @@ def validate_onnx_export(
 
     # Get PyTorch output
     with torch.inference_mode():
-        original_output = original_model(example_input)
+        if isinstance(example_input, tuple):
+            original_output = original_model(*example_input)
+        else:
+            original_output = original_model(example_input)
 
     # Get ONNX output
     session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-    input_name = session.get_inputs()[0].name
-    onnx_outputs = session.run(None, {input_name: example_input.numpy()})
+    if isinstance(example_input, tuple):
+        ort_inputs = {
+            inp.name: t.detach().cpu().numpy()
+            for inp, t in zip(session.get_inputs(), example_input)
+        }
+    else:
+        input_name = session.get_inputs()[0].name
+        ort_inputs = {input_name: example_input.detach().cpu().numpy()}
+    onnx_outputs = session.run(None, ort_inputs)
 
     # Compare outputs
-    if isinstance(original_output, torch.Tensor):
-        return np.allclose(
-            original_output.numpy(), onnx_outputs[0], rtol=rtol, atol=atol
-        )
-    elif isinstance(original_output, (tuple, list)):
-        # Flatten nested lists (detection models return list of tensors)
-        flat_original = []
-        for item in original_output:
-            if isinstance(item, (tuple, list)):
-                flat_original.extend(item)
-            elif isinstance(item, torch.Tensor):
-                flat_original.append(item)
-            elif item is None:
-                continue
-
-        if len(flat_original) != len(onnx_outputs):
-            return False
-        return all(
-            np.allclose(o.numpy(), s, rtol=rtol, atol=atol)
-            for o, s in zip(flat_original, onnx_outputs)
-        )
-    else:
+    flat_original = _flatten_tensors(original_output)
+    if flat_original is None:
         warnings.warn(
             f"Cannot validate output type: {type(original_output)}. "
             "Manual validation recommended.",
             stacklevel=2,
         )
         return False
+
+    if len(flat_original) != len(onnx_outputs):
+        return False
+    for o, s in zip(flat_original, onnx_outputs):
+        o_np = o.detach().cpu().numpy()
+        if o_np.shape != s.shape or not np.allclose(o_np, s, rtol=rtol, atol=atol):
+            return False
+    return True
 
 
 def export_checkpoint_to_onnx(
@@ -819,11 +1021,52 @@ def export_checkpoint_to_onnx(
     )
 
 
+def load_export_metadata(path: str | Path) -> dict[str, Any]:
+    """Load embedded AutoTimm metadata from an exported ONNX or TorchScript file.
+
+    Args:
+        path: Path to an exported ``.onnx`` or TorchScript (``.pt``/``.ts``) file.
+
+    Returns:
+        Dictionary of embedded metadata, or ``{}`` if no AutoTimm metadata is
+        present in the file.
+
+    Raises:
+        FileNotFoundError: If *path* does not exist.
+        ImportError: If reading an ``.onnx`` file without ``onnx`` installed.
+    """
+    export_path = Path(path)
+    if not export_path.is_file():
+        raise FileNotFoundError(f"Export file not found: {export_path}")
+
+    suffix = export_path.suffix.lower()
+    if suffix == ".onnx":
+        _check_onnx_deps()
+        onnx_model = onnx.load(str(export_path))
+        for prop in onnx_model.metadata_props:
+            if prop.key == _EXPORT_METADATA_KEY and prop.value:
+                parsed = json.loads(prop.value)
+                return parsed if isinstance(parsed, dict) else {}
+        return {}
+
+    jit_load = _get_jit_fn("load", "torch.jit._serialization")
+    extra_files: dict[str, Any] = {_TORCHSCRIPT_METADATA_FILE: ""}
+    jit_load(str(export_path), map_location="cpu", _extra_files=extra_files)
+    raw = extra_files.get(_TORCHSCRIPT_METADATA_FILE)
+    if not raw:
+        return {}
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8")
+    parsed = json.loads(raw)
+    return parsed if isinstance(parsed, dict) else {}
+
+
 __all__ = [
     "export_checkpoint_to_onnx",
     "export_checkpoint_to_torchscript",
     "export_to_onnx",
     "export_to_torchscript",
+    "load_export_metadata",
     "load_onnx",
     "load_torchscript",
     "validate_onnx_export",

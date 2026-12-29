@@ -8,58 +8,52 @@ This guide covers how to use trained classification models for inference and pre
 
 ## Loading a Trained Model
 
+Compiled checkpoints automatically adapt `_orig_mod.` state dict keys on load, and checkpoints saved by AutoTimm include `class_names`, `image_size`, and `data_config` in `hparams`:
+
 ```python
 import autotimm as at  # recommended alias
-import torch
-from autotimm import ImageClassifier, MetricConfig, TransformConfig
+from autotimm import ImageClassifier
 
-# Define metrics (required for loading)
-metrics = [
-    MetricConfig(
-        name="accuracy",
-        backend="torchmetrics",
-        metric_class="Accuracy",
-        params={"task": "multiclass"},
-        stages=["train", "val", "test"],
-    ),
-]
-
-# Load from checkpoint with TransformConfig for preprocessing
-model = ImageClassifier.load_from_checkpoint(
-    "path/to/checkpoint.ckpt",
-    backbone="resnet50",
-    num_classes=10,
-    compile_model=False,                 # skip compilation for inference
-    metrics=metrics,                     # not saved in checkpoint
-    transform_config=TransformConfig(),  # not saved in checkpoint; enables preprocessing
-)
-model.eval()
+# Load from checkpoint (no compile_model=False needed)
+model = ImageClassifier.load_from_checkpoint("path/to/checkpoint.ckpt")
 ```
+
+If you want explicit `TransformConfig` preprocessing attached on load, you can also pass `transform_config=TransformConfig()`.
 
 ---
 
 ## Single Image Prediction (Recommended)
 
-Use the built-in `preprocess()` method for correct model-specific normalization:
+Use `model.predict()` directly with a file path (`str` / `Path`), `PIL.Image`, `np.ndarray`, `torch.Tensor`, or a list of images. It automatically applies preprocessing, runs in temporary eval + inference mode, and preserves `model.training`:
 
 ```python
-from PIL import Image
+# Returns probabilities [1, num_classes] (softmax for multi-class, sigmoid for multi-label)
+probabilities = model.predict("image.jpg", return_probs=True)
+predicted_class = probabilities.argmax(dim=1).item()
+confidence = probabilities.max().item()
 
-# Load image
-image = Image.open("image.jpg")
-
-# Preprocess using model's native normalization
-input_tensor = model.preprocess(image)  # Returns (1, 3, 224, 224)
-
-# Predict
-with torch.inference_mode():
-    logits = model(input_tensor)
-    probabilities = torch.softmax(logits, dim=1)
-    predicted_class = probabilities.argmax(dim=1).item()
-    confidence = probabilities.max().item()
+# Or get raw logits (default: return_probs=False)
+logits = model.predict("image.jpg")
 
 print(f"Predicted class: {predicted_class}")
 print(f"Confidence: {confidence:.2%}")
+```
+
+### Using `preprocess()` Explicitly
+
+You can also call `model.preprocess()` when you need the normalized tensor directly (requires `transform_config` on the model):
+
+```python
+import torch
+from PIL import Image
+
+image = Image.open("image.jpg")
+input_tensor = model.preprocess(image)  # Returns (1, 3, 224, 224)
+
+model.eval()
+with torch.inference_mode():
+    logits = model(input_tensor)
+    probabilities = torch.softmax(logits, dim=1)
 ```
 
 ---
@@ -107,24 +101,15 @@ print(f"Std: {config['std']}")
 
 ## Batch Prediction
 
-### Using preprocess() (Recommended)
+### Using `model.predict()` (Recommended)
+
+Pass a list of file paths, PIL images, or numpy arrays directly to `model.predict()`:
 
 ```python
-from PIL import Image
-
-# Load multiple images
 image_paths = ["img1.jpg", "img2.jpg", "img3.jpg", "img4.jpg"]
-images = [Image.open(p) for p in image_paths]
 
-# Preprocess all at once
-input_tensor = model.preprocess(images)  # Returns (4, 3, 224, 224)
-
-# Predict
-model.eval()
-with torch.inference_mode():
-    logits = model(input_tensor)
-    probs = torch.softmax(logits, dim=1)
-    preds = probs.argmax(dim=1)
+probs = model.predict(image_paths, return_probs=True)  # Shape: (4, num_classes)
+preds = probs.argmax(dim=1)
 
 for path, pred, prob in zip(image_paths, preds, probs):
     print(f"{path}: class {pred.item()} ({prob[pred].item():.2%})")
@@ -402,14 +387,8 @@ model.eval()
 ### Single Image — Per-Label Probabilities
 
 ```python
-from PIL import Image
-
-image = Image.open("image.jpg").convert("RGB")
-input_tensor = model.preprocess(image)
-
-with torch.inference_mode():
-    logits = model(input_tensor)
-    probs = logits.sigmoid().squeeze(0)  # (num_labels,)
+# return_probs=True applies sigmoid automatically for multi_label=True models
+probs = model.predict("image.jpg", return_probs=True).squeeze(0)  # (num_labels,)
 
 label_names = ["cat", "dog", "outdoor", "indoor"]
 threshold = 0.5

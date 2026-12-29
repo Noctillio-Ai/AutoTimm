@@ -10,11 +10,12 @@ Lightning data module for object detection datasets in COCO format.
 
 `DetectionDataModule` is a PyTorch Lightning data module for object detection that supports:
 
-- COCO format datasets with automatic annotation loading
-- Torchvision and albumentations transform backends
-- Built-in augmentation presets optimized for detection
-- Efficient collation for variable-sized objects per image
-- Multi-worker data loading with prefetching
+- COCO format and CSV format datasets (with automatic `class_to_idx` propagation across `train_csv` / `val_csv` / `test_csv`)
+- Albumentations bbox-aware transform pipelines (with automatic routing from `TransformConfig` without center-cropping eval images)
+- Explicit `image_backend` selection (`"auto"` -> `"opencv"`, `"pil"`, or `"opencv"`)
+- Square `int` and rectangular `(height, width)` `image_size`
+- Consistent `setup(stage="fit")`, `setup(stage="validate")`, `setup(stage="test")`, and `setup(stage=None)`
+- Efficient collation for variable-sized objects per image and multi-worker prefetching
 
 ## API Reference
 
@@ -55,14 +56,15 @@ data = DetectionDataModule(
 )
 ```
 
-### With Albumentations
+### With Explicit `image_backend` & Rectangular `image_size`
 
 ```python
+# Decode RGB images with PIL and resize/pad to rectangular (height, width)
 data = DetectionDataModule(
     data_dir="./coco",
-    image_size=640,
+    image_size=(480, 640),
     batch_size=16,
-    transform_backend="albumentations",
+    image_backend="pil",
     augmentation_preset="strong",
 )
 ```
@@ -70,14 +72,20 @@ data = DetectionDataModule(
 ### With Custom Transforms
 
 ```python
-from torchvision import transforms as T
+import albumentations as A
+from albumentations.pytorch import ToTensorV2
 
-custom_train = T.Compose([
-    T.RandomHorizontalFlip(p=0.5),
-    T.ColorJitter(brightness=0.2, contrast=0.2),
-    T.ToTensor(),
-    T.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-])
+custom_train = A.Compose(
+    [
+        A.LongestMaxSize(max_size=640),
+        A.PadIfNeeded(min_height=640, min_width=640, border_mode=0, fill=(114, 114, 114)),
+        A.HorizontalFlip(p=0.5),
+        A.ColorJitter(brightness=0.2, contrast=0.2, p=0.5),
+        A.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+        ToTensorV2(),
+    ],
+    bbox_params=A.BboxParams(format="coco", label_fields=["labels"]),
+)
 
 data = DetectionDataModule(
     data_dir="./coco",
@@ -161,24 +169,31 @@ model = ObjectDetector(
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `data_dir` | `str \| Path` | `"./coco"` | Root directory |
-| `image_size` | `int` | `640` | Target image size |
+| `train_csv` | `str \| Path \| None` | `None` | Path to training CSV file (CSV mode) |
+| `val_csv` | `str \| Path \| None` | `None` | Path to validation CSV file (inherits `class_to_idx` from `train_csv`) |
+| `test_csv` | `str \| Path \| None` | `None` | Path to test CSV file (inherits `class_to_idx` from `train_csv`) |
+| `image_dir` | `str \| Path \| None` | `None` | Root directory for CSV image paths |
+| `image_size` | `int \| tuple[int, int]` | `640` | Target image size: square `int` or `(height, width)` tuple |
 | `batch_size` | `int` | `16` | Batch size |
-| `num_workers` | `int` | `4` | Data loading workers |
-| `train_transforms` | `Callable \| None` | `None` | Custom train transforms |
-| `val_transforms` | `Callable \| None` | `None` | Custom validation transforms |
-| `augmentation_preset` | `str \| None` | `"default"` | Preset name |
-| `transform_backend` | `str` | `"torchvision"` | `"torchvision"` or `"albumentations"` |
+| `num_workers` | `int` | `min(os.cpu_count() or 4, 4)` | Data loading workers |
+| `train_transforms` | `Callable \| None` | `None` | Custom Albumentations train transforms (with `bbox_params`) |
+| `eval_transforms` | `Callable \| None` | `None` | Custom Albumentations eval transforms (with `bbox_params`) |
+| `augmentation_preset` | `str` | `"default"` | Preset name (`"default"` or `"strong"`) |
+| `image_backend` | `str` | `"auto"` | Image decoding backend: `"auto"` (uses `"opencv"`, or inherits `transform_config.image_backend`), `"pil"`, or `"opencv"` |
+| `transform_config` | `TransformConfig \| None` | `None` | Unified transform configuration (automatically routes detection tasks to Albumentations without eval center-cropping) |
+| `backbone` | `str \| nn.Module \| None` | `None` | Backbone for model-specific normalization |
 | `pin_memory` | `bool` | `True` | Pin memory for GPU |
 | `persistent_workers` | `bool` | `False` | Keep workers alive |
 | `prefetch_factor` | `int \| None` | `None` | Prefetch batches |
-| `transform_config` | `TransformConfig \| None` | `None` | Unified transform configuration |
-| `backbone` | `str \| nn.Module \| None` | `None` | Backbone for model-specific normalization |
+| `min_bbox_area` | `float` | `0.0` | Minimum bounding box area to include in training |
+| `class_ids` | `list[int] \| None` | `None` | Optional list of COCO category IDs to filter |
 
 ## Attributes
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
 | `num_classes` | `int \| None` | Number of object classes (after setup) |
+| `class_names` | `list[str] \| None` | Class names (after setup) |
 | `train_dataset` | `Dataset \| None` | Training dataset (after setup) |
 | `val_dataset` | `Dataset \| None` | Validation dataset (after setup) |
 | `test_dataset` | `Dataset \| None` | Test dataset (after setup) |
@@ -240,19 +255,12 @@ COCO annotations should have this structure:
 
 ## Augmentation Presets
 
-### Torchvision
+Detection transforms use Albumentations with `BboxParams`:
 
 | Preset | Description |
 |--------|-------------|
-| `default` | RandomHorizontalFlip, ColorJitter, ToTensor |
-| `strong` | Default + RandomPhotometricDistort |
-
-### Albumentations
-
-| Preset | Description |
-|--------|-------------|
-| `default` | HorizontalFlip, ColorJitter |
-| `strong` | HorizontalFlip, RandomBrightnessContrast, HueSaturationValue, Blur, Noise |
+| `default` | `LongestMaxSize`, `PadIfNeeded`, `HorizontalFlip`, `ColorJitter`, `Normalize`, `ToTensorV2` |
+| `strong` | `RandomResizedCrop`, `LongestMaxSize`, `PadIfNeeded`, `HorizontalFlip`, `Affine`, blur, `ColorJitter`, `Normalize`, `ToTensorV2` |
 
 ## Data Output
 

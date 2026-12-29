@@ -92,10 +92,16 @@ from autotimm import SegmentationDataModule
 data = SegmentationDataModule(
     data_dir="./data",
     format="png",
-    image_size=512,
+    image_size=512,        # Square int or rectangular (height, width), e.g. (512, 1024)
     batch_size=8,
+    image_backend="auto",  # "auto" (uses "opencv"), "pil", or "opencv" for RGB images
 )
 ```
+
+!!! note "Image Decoding Backends (`image_backend`) & Mask Loading"
+    Both `SegmentationDataModule` and `InstanceSegmentationDataModule` (plus their underlying datasets) support `image_backend="auto"` (defaults to `"opencv"`, or inherits `transform_config.image_backend`), `"pil"` (`PIL.Image.open(...).convert("RGB")`), and `"opencv"` (`cv2.imread` + `BGR2RGB`) for decoding RGB input images.
+
+    Semantic segmentation **masks** always decode via PIL regardless of `image_backend`, ensuring indexed-color (palettized) PNG masks such as Pascal VOC (`mode="P"`) preserve exact class IDs without palette distortion.
 
 ### Cityscapes Format
 
@@ -312,8 +318,9 @@ data = SegmentationDataModule(
 **Important Notes:**
 
 - Masks are automatically transformed with nearest-neighbor interpolation
-- No need to specify additional_targets for masks
-- Albumentations handles spatial consistency automatically
+- `ignore_index` automatically propagates into padding and affine fill masks (`PadIfNeeded(..., fill_mask=ignore_index)` and `Affine(..., fill_mask=ignore_index)`) for built-in presets and `TransformConfig` pipelines
+- Passing `TransformConfig` (even with its default `backend="torchvision"`) automatically routes segmentation transforms to Albumentations without center-cropping evaluation images
+- No need to specify `additional_targets` for masks; Albumentations handles spatial consistency automatically
 
 ### Instance Segmentation
 
@@ -327,19 +334,21 @@ transforms = A.Compose([
     A.ColorJitter(brightness=0.2, contrast=0.2),
     A.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
     ToTensorV2(),
-], bbox_params=A.BboxParams(format='coco', label_fields=['labels']))
+], bbox_params=A.BboxParams(format="pascal_voc", label_fields=["labels"], min_visibility=0.3))
 
 data = InstanceSegmentationDataModule(
     data_dir="./coco",
+    image_size=(480, 640),  # Square int or rectangular (height, width)
+    image_backend="pil",    # "auto" (opencv), "pil", or "opencv"
     custom_train_transforms=transforms,
 )
 ```
 
 **Important Notes:**
 
-- Must specify `bbox_params` for detection + segmentation
-- Masks are automatically transformed alongside boxes
-- Format='coco' means [x, y, width, height]
+- Must specify `bbox_params` with `format="pascal_voc"` (`[x1, y1, x2, y2]`) and `label_fields=["labels"]` for custom instance segmentation transforms
+- Masks are kept automatically synchronized with surviving bounding boxes even after random cropping or `min_visibility` filtering removes out-of-frame instances
+- Passing `TransformConfig` (even with default `backend="torchvision"`) automatically routes instance segmentation to Albumentations without center-cropping evaluation images
 
 ## Class Mapping
 
@@ -373,15 +382,18 @@ data = SegmentationDataModule(
 ```python
 data = SegmentationDataModule(
     data_dir="./data",              # Root directory
-    format="png",                   # Dataset format
-    image_size=512,                 # Target size (square)
+    format="png",                   # Dataset format ("png", "coco", "cityscapes", "voc", "csv")
+    image_size=512,                 # Target size: int or (height, width) tuple
     batch_size=8,                   # Batch size
     num_workers=4,                  # Dataloader workers
-    augmentation_preset="default",  # Augmentation preset
+    augmentation_preset="default",  # Augmentation preset ("default", "strong", "light")
+    image_backend="auto",           # RGB decoder: "auto" (opencv), "pil", or "opencv" (masks always use PIL)
     custom_train_transforms=None,   # Custom train transforms
     custom_val_transforms=None,     # Custom val transforms
     class_mapping=None,             # Class ID mapping
-    ignore_index=255,               # Ignore label
+    ignore_index=255,               # Ignore label (propagated to transform padding/affine fills)
+    transform_config=None,          # Optional TransformConfig (auto-routes to albumentations)
+    backbone=None,                  # Optional backbone for model-specific normalization
 )
 ```
 
@@ -390,14 +402,19 @@ data = SegmentationDataModule(
 ```python
 data = InstanceSegmentationDataModule(
     data_dir="./coco",              # Root directory
-    image_size=640,                 # Target size (square)
+    image_size=640,                 # Target size: int or (height, width) tuple
     batch_size=4,                   # Batch size
     num_workers=4,                  # Dataloader workers
-    augmentation_preset="default",  # Augmentation preset
+    augmentation_preset="default",  # Augmentation preset ("default", "strong", "light")
+    image_backend="auto",           # RGB decoder: "auto" (opencv), "pil", or "opencv"
     custom_train_transforms=None,   # Custom train transforms
     custom_val_transforms=None,     # Custom val transforms
+    transform_config=None,          # Optional TransformConfig (auto-routes to albumentations)
+    backbone=None,                  # Optional backbone for model-specific normalization
 )
 ```
+
+Both DataModules support `setup("fit")`, `setup("validate")`, `setup("test")`, and `setup(None)` consistently across all formats.
 
 ## Creating Custom Datasets
 

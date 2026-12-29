@@ -113,19 +113,71 @@ data = DetectionDataModule(
 
 | Task | Data Module | Input Format | Output |
 |------|-------------|--------------|---------|
-| Image Classification | `ImageDataModule` | Images in class folders | Class labels |
+| Image Classification | `ImageDataModule` | Images in class folders, built-in, or CSV | Class labels |
 | Multi-Label Classification | `MultiLabelImageDataModule` | CSV + images | Multi-hot labels |
-| Object Detection | `DetectionDataModule` | COCO JSON + images | Bounding boxes + labels |
+| Object Detection | `DetectionDataModule` | COCO JSON or CSV + images | Bounding boxes + labels |
+| Semantic Segmentation | `SegmentationDataModule` | PNG, VOC, Cityscapes, COCO, or CSV | Pixel masks |
+| Instance Segmentation | `InstanceSegmentationDataModule` | COCO JSON or CSV + images/masks | Boxes + labels + instance masks |
 
 ---
 
 ## Common Features
 
-Both data modules share these features:
+All five DataModules share these capabilities:
+
+### Explicit Image Decoding Backend (`image_backend`)
+
+Every DataModule, dataset, and `TransformConfig` accepts `image_backend` (`"auto"`, `"pil"`, or `"opencv"`) so you can explicitly control how RGB images are decoded from disk independently of the transform library:
+
+| `image_backend` | RGB Decoder | Behavior |
+|-----------------|-------------|----------|
+| `"auto"` *(default)* | Context-dependent | Uses `"pil"` with `transform_backend="torchvision"`, and `"opencv"` with `transform_backend="albumentations"` (as well as for detection, semantic segmentation, and instance segmentation) |
+| `"pil"` | `PIL.Image.open(...).convert("RGB")` | Works with **both** torchvision and albumentations across all 5 vision tasks |
+| `"opencv"` | `cv2.imread` + `BGR2RGB` | Works with **both** torchvision and albumentations across all 5 vision tasks |
+
+```python
+from autotimm import ImageDataModule, DetectionDataModule, TransformConfig
+
+# Decode with OpenCV while using torchvision transforms
+cls_data = ImageDataModule(
+    data_dir="./my_dataset",
+    transform_backend="torchvision",
+    image_backend="opencv",
+)
+
+# Decode with PIL for Albumentations-based object detection
+det_data = DetectionDataModule(
+    data_dir="./coco",
+    image_backend="pil",
+    image_size=640,
+)
+
+# Or set image_backend once on TransformConfig (inherited when DataModule uses image_backend="auto")
+config = TransformConfig(image_size=(384, 512), image_backend="pil")
+```
+
+!!! note "Semantic segmentation masks always decode via PIL"
+    In `SegmentationDataModule` / `SemanticSegmentationDataset`, masks are always read with PIL so indexed-color (palettized) PNG masks such as Pascal VOC (`mode="P"`) preserve exact class IDs, regardless of `image_backend`.
+
+### Rectangular Image Sizes (`image_size`)
+
+All five DataModules and `TransformConfig` accept `image_size` as either a square `int` (e.g. `224`) or a rectangular `(height, width)` tuple (e.g. `(384, 512)`):
+
+```python
+data = ImageDataModule(
+    data_dir="./my_dataset",
+    image_size=(384, 512),  # (height, width)
+    batch_size=32,
+)
+```
+
+### Consistent Stage Setup (`setup`)
+
+All DataModules support `setup(stage="fit")`, `setup(stage="validate")`, `setup(stage="test")`, and `setup(stage=None)` consistently, so standalone `trainer.validate(...)` and `trainer.test(...)` calls work reliably without calling `fit()` first.
 
 ### Model-Specific Normalization with TransformConfig
 
-Use `TransformConfig` with a backbone to get model-specific normalization (mean/std):
+Use `TransformConfig` with a backbone to get model-specific normalization (mean/std). For detection, semantic segmentation, and instance segmentation, passing a default `TransformConfig` (even with `backend="torchvision"`) automatically routes bbox/mask pipelines to Albumentations without center-cropping evaluation images:
 
 ```python
 from autotimm import ImageDataModule, TransformConfig
@@ -134,6 +186,7 @@ from autotimm import ImageDataModule, TransformConfig
 config = TransformConfig(
     preset="randaugment",
     image_size=384,
+    image_backend="pil",
     use_timm_config=True,  # Use model's pretrained normalization
 )
 

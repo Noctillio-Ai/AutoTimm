@@ -56,12 +56,15 @@ data = ImageDataModule(
 
 Supported datasets:
 
-| Dataset | Classes | Size |
-|---------|---------|------|
-| `CIFAR10` | 10 | 32x32 |
-| `CIFAR100` | 100 | 32x32 |
-| `MNIST` | 10 | 28x28 |
-| `FashionMNIST` | 10 | 28x28 |
+| Dataset | Classes | Size | Notes |
+|---------|---------|------|-------|
+| `CIFAR10` | 10 | 32x32 | RGB |
+| `CIFAR100` | 100 | 32x32 | RGB |
+| `MNIST` | 10 | 28x28 | Grayscale (auto-converted to RGB) |
+| `FashionMNIST` | 10 | 28x28 | Grayscale (auto-converted to RGB) |
+
+!!! note "Grayscale built-in datasets work out of the box"
+    `MNIST` and `FashionMNIST` automatically convert single-channel grayscale images to 3-channel RGB for both default `transform_backend="torchvision"` and `transform_backend="albumentations"`, so 3-channel normalization and pretrained backbones work without custom transforms.
 
 ---
 
@@ -92,12 +95,43 @@ Load with:
 ```python
 data = ImageDataModule(
     data_dir="./dataset",
-    image_size=384,
+    image_size=384,           # Square int or rectangular (height, width), e.g. (384, 512)
     batch_size=16,
+    image_backend="auto",     # "auto", "pil", or "opencv"
 )
 data.setup("fit")
 print(f"Classes: {data.num_classes}")
 print(f"Class names: {data.class_names}")
+```
+
+`ImageDataModule` supports `setup("fit")`, `setup("validate")`, `setup("test")`, and `setup(None)` consistently across built-in, folder, and CSV modes.
+
+---
+
+## Image Decoding Backends (`image_backend`)
+
+Control which library decodes RGB images from disk independently of `transform_backend`:
+
+- `"auto"` *(default)*: uses `"pil"` with `transform_backend="torchvision"` and `"opencv"` with `transform_backend="albumentations"`. If `transform_config` is provided and `image_backend="auto"`, inherits `transform_config.image_backend`.
+- `"pil"`: decodes RGB images with `PIL.Image.open(...).convert("RGB")` (works with **both** torchvision and albumentations transforms).
+- `"opencv"`: decodes RGB images with `cv2.imread` + `BGR2RGB` (works with **both** torchvision and albumentations transforms).
+
+```python
+# Decode with OpenCV while keeping torchvision transforms
+data_cv2_tv = ImageDataModule(
+    data_dir="./dataset",
+    transform_backend="torchvision",
+    image_backend="opencv",
+    image_size=(384, 512),  # Rectangular (height, width)
+)
+
+# Decode with PIL while using Albumentations transforms
+data_pil_albu = ImageDataModule(
+    data_dir="./dataset",
+    transform_backend="albumentations",
+    image_backend="pil",
+    augmentation_preset="strong",
+)
 ```
 
 ---
@@ -288,14 +322,17 @@ data = ImageDataModule(
 ImageDataModule(
     data_dir="./data",           # Root directory
     dataset_name=None,           # Built-in dataset name (CIFAR10, etc.)
-    image_size=224,              # Target image size
+    image_size=224,              # Target image size: int or (height, width) tuple
     batch_size=32,               # Batch size
     num_workers=4,               # Data loading workers
     val_split=0.1,               # Validation split fraction
     train_transforms=None,       # Custom train transforms
     eval_transforms=None,        # Custom eval transforms
-    augmentation_preset=None,    # "default", "autoaugment", etc.
+    augmentation_preset=None,    # "default", "autoaugment", "randaugment", "trivialaugment", "light", "strong"
     transform_backend="torchvision",  # "torchvision" or "albumentations"
+    image_backend="auto",        # "auto", "pil", or "opencv"
+    transform_config=None,       # Unified TransformConfig (synchronizes transform_backend & image_backend)
+    backbone=None,               # Backbone name or module for timm normalization
     pin_memory=True,             # Pin memory for GPU
     persistent_workers=False,    # Keep workers alive
     prefetch_factor=None,        # Prefetch batches per worker
@@ -473,7 +510,7 @@ MultiLabelImageDataModule(
     test_csv=None,                  # Optional test CSV
     label_columns=None,             # Label column names (auto-detected if None)
     image_column=None,              # Image column name (first column if None)
-    image_size=224,                 # Target image size
+    image_size=224,                 # Target image size: int or (height, width) tuple
     batch_size=32,                  # Batch size
     num_workers=4,                  # Data loading workers
     val_split=0.1,                  # Validation split (when val_csv is None)
@@ -481,6 +518,7 @@ MultiLabelImageDataModule(
     eval_transforms=None,           # Custom eval transforms
     augmentation_preset=None,       # Preset name
     transform_backend="torchvision",  # "torchvision" or "albumentations"
+    image_backend="auto",           # "auto", "pil", or "opencv"
     pin_memory=True,                # Pin memory for GPU
     persistent_workers=False,       # Keep workers alive
     prefetch_factor=None,           # Prefetch batches per worker

@@ -19,7 +19,7 @@ Both callbacks integrate seamlessly with PyTorch Lightning loggers (TensorBoard,
 
 ## InterpretationCallback
 
-Automatically generate explanations for sample images during training and log them to your tracking platform.
+Automatically generate explanations for sample images during training and log them to your tracking platform. `InterpretationCallback` preserves the model's device and training mode (`model.training`) across every logging pass so training state is never disturbed.
 
 ### Class: `InterpretationCallback`
 
@@ -513,14 +513,6 @@ For interpretation callback issues, see the [Troubleshooting - Interpretation](.
 - Feature monitoring not working
 - High memory usage
 - Slow training with callbacks
-    log_every_n_epochs=10,  # Less frequent
-)
-
-# Monitor fewer layers
-feature_callback = FeatureMonitorCallback(
-    layer_names=["backbone.layer4"],  # Only final layer
-)
-```
 
 ---
 

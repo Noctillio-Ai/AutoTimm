@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 from PIL import Image
 
 from autotimm.data.transform_config import TransformConfig
+from autotimm.tasks._utils import _to_pil_images
 
 
 class PreprocessingMixin:
@@ -38,6 +42,11 @@ class PreprocessingMixin:
     _eval_transform: Any
     _train_transform: Any
     _data_config: dict[str, Any]
+    _preprocessing_task: str
+
+    def has_transforms(self) -> bool:
+        """Return ``True`` if evaluation transforms are configured."""
+        return getattr(self, "_eval_transform", None) is not None
 
     def _setup_transforms(
         self,
@@ -61,8 +70,9 @@ class PreprocessingMixin:
             resolve_backbone_data_config,
         )
 
-        # Store config
+        # Store config and task type
         self._transform_config = transform_config
+        self._preprocessing_task = task
 
         if transform_config is None:
             # No config provided - create minimal setup for backward compatibility
@@ -81,14 +91,43 @@ class PreprocessingMixin:
                 # Fall back to ImageNet defaults
                 backbone = "resnet50"
 
-        # Resolve data config from backbone
-        self._data_config = resolve_backbone_data_config(
-            backbone,
-            override_mean=transform_config.mean,
-            override_std=transform_config.std,
-            override_interpolation=transform_config.interpolation,
-            override_crop_pct=transform_config.crop_pct,
-        )
+        # Resolve data config: honor use_timm_config=False by using ImageNet
+        # defaults + overrides (matching get_transforms_from_backbone).
+        if transform_config.use_timm_config:
+            self._data_config = resolve_backbone_data_config(
+                backbone,
+                override_mean=transform_config.mean,
+                override_std=transform_config.std,
+                override_interpolation=transform_config.interpolation,
+                override_crop_pct=transform_config.crop_pct,
+            )
+        else:
+            from autotimm.data.transforms import IMAGENET_MEAN, IMAGENET_STD
+
+            img_size = transform_config.image_size
+            self._data_config = {
+                "mean": (
+                    transform_config.mean
+                    if transform_config.mean is not None
+                    else IMAGENET_MEAN
+                ),
+                "std": (
+                    transform_config.std
+                    if transform_config.std is not None
+                    else IMAGENET_STD
+                ),
+                "input_size": (3, img_size, img_size),
+                "interpolation": (
+                    transform_config.interpolation
+                    if transform_config.interpolation is not None
+                    else "bicubic"
+                ),
+                "crop_pct": (
+                    transform_config.crop_pct
+                    if transform_config.crop_pct is not None
+                    else 0.875
+                ),
+            }
 
         # Create eval transform (always needed for preprocess())
         self._eval_transform = get_transforms_from_backbone(
@@ -108,7 +147,14 @@ class PreprocessingMixin:
 
     def preprocess(
         self,
-        images: Image.Image | list[Image.Image] | torch.Tensor,
+        images: (
+            Image.Image
+            | np.ndarray
+            | str
+            | Path
+            | Sequence[Image.Image | np.ndarray | str | Path]
+            | torch.Tensor
+        ),
         is_train: bool = False,
     ) -> torch.Tensor:
         """Preprocess raw images for model inference.
@@ -119,7 +165,8 @@ class PreprocessingMixin:
         Args:
             images: Input images in one of these formats:
                 - Single PIL Image
-                - List of PIL Images
+                - Image file path (``str`` or :class:`~pathlib.Path`)
+                - Sequence of PIL Images, numpy arrays, or file paths
                 - Numpy array (H, W, 3) or (B, H, W, 3)
                 - Torch tensor (already preprocessed, will be returned as-is)
             is_train: If True, use training transforms with augmentation.
@@ -144,8 +191,6 @@ class PreprocessingMixin:
             >>> assert tensor.shape == (1, 3, 224, 224)
             >>> output = model(tensor)
         """
-        import numpy as np
-
         # Select transform
         transform = self._train_transform if is_train else self._eval_transform
 
@@ -161,42 +206,53 @@ class PreprocessingMixin:
                 images = images.unsqueeze(0)
             return images
 
-        # Handle numpy array
-        if isinstance(images, np.ndarray):
-            if images.ndim == 3:
-                # Single image (H, W, C)
-                images = [Image.fromarray(images)]
-            else:
-                # Batch (B, H, W, C)
-                images = [Image.fromarray(img) for img in images]
+        from autotimm.data._image_io import (
+            is_albumentations_transform,
+            load_image,
+            resolve_image_backend,
+        )
 
-        # Handle single PIL Image
-        if isinstance(images, Image.Image):
-            images = [images]
+        is_albumentations = is_albumentations_transform(transform)
+        cfg = getattr(self, "_transform_config", None)
+        img_backend = resolve_image_backend(
+            cfg.image_backend if cfg is not None else "auto",
+            transform_backend="albumentations" if is_albumentations else "torchvision",
+        )
 
-        # Convert to RGB if needed and apply transform
+        # Normalize input into a list of individual items so file paths are
+        # decoded with the configured image_backend ("pil" or "opencv").
+        if isinstance(images, (Image.Image, str, Path)):
+            raw_items: list[Any] = [images]
+        elif isinstance(images, np.ndarray):
+            raw_items = [images] if images.ndim == 3 else list(images)
+        else:
+            raw_items = list(images)
+
+        # Apply transform to each item
         tensors = []
-        for img in images:
-            if img.mode != "RGB":
-                img = img.convert("RGB")
-
-            # Check if we're using albumentations (has a processors attribute)
-            # Note: both torchvision and albumentations have 'transforms' attribute
-            is_albumentations = hasattr(transform, "processors") or (
-                hasattr(transform, "__class__")
-                and transform.__class__.__module__.startswith("albumentations")
-            )
+        for item in raw_items:
+            if isinstance(item, (str, Path)):
+                loaded = load_image(
+                    item, backend=img_backend, as_numpy=is_albumentations
+                )
+            elif is_albumentations:
+                loaded = np.array(_to_pil_images(item)[0])
+            else:
+                loaded = _to_pil_images(item)[0]
 
             if is_albumentations:
-                # Albumentations - needs numpy array
-                import numpy as np
-
-                img_np = np.array(img)
-                result = transform(image=img_np)
+                albu_kwargs: dict[str, Any] = {"image": loaded}
+                processors = getattr(transform, "processors", None)
+                if isinstance(processors, dict) and "bboxes" in processors:
+                    albu_kwargs["bboxes"] = []
+                    bbox_params = getattr(processors["bboxes"], "params", None)
+                    label_fields = getattr(bbox_params, "label_fields", None) or []
+                    for field in label_fields:
+                        albu_kwargs[field] = []
+                result = transform(**albu_kwargs)
                 tensor = result["image"]
             else:
-                # Torchvision
-                tensor = transform(img)
+                tensor = transform(loaded)
 
             tensors.append(tensor)
 

@@ -10,6 +10,11 @@ import pytorch_lightning as pl
 from torch import nn
 from torch.utils.data import DataLoader
 
+from autotimm.data._image_io import (
+    resolve_image_backend,
+    sync_datamodule_image_size,
+    validate_image_backend,
+)
 from autotimm.data.detection_dataset import (
     COCODetectionDataset,
     CSVDetectionDataset,
@@ -56,13 +61,16 @@ class DetectionDataModule(pl.LightningDataModule):
         image_column: CSV column name for image paths.
         bbox_columns: CSV column names for bbox coordinates.
         label_column: CSV column name for class labels.
-        image_size: Target image size (square).
+        image_size: Target image size as an ``int`` (square) or ``(height, width)`` tuple.
         batch_size: Batch size for all dataloaders.
         num_workers: Number of data-loading workers. Defaults to ``os.cpu_count()``.
         train_transforms: Custom training transforms. Must include bbox_params.
         eval_transforms: Custom eval transforms. Must include bbox_params.
         augmentation_preset: Preset name (``"default"``, ``"strong"``).
             Ignored when train_transforms is provided.
+        image_backend: Image decoding backend (``"auto"``, ``"pil"``, or ``"opencv"``).
+            When ``"auto"``, uses ``"opencv"``. If ``transform_config`` is provided
+            and ``image_backend == "auto"``, inherits ``transform_config.image_backend``.
         transform_config: Optional :class:`TransformConfig` for unified transform
             configuration. When provided along with ``backbone``, uses model-specific
             normalization from timm. Takes precedence over individual transform args.
@@ -91,12 +99,13 @@ class DetectionDataModule(pl.LightningDataModule):
         image_column: str = "image_path",
         bbox_columns: list[str] | None = None,
         label_column: str = "label",
-        image_size: int = 640,
+        image_size: int | tuple[int, int] = 640,
         batch_size: int = 16,
         num_workers: int = min(os.cpu_count() or 4, 4),
         train_transforms: Callable | None = None,
         eval_transforms: Callable | None = None,
         augmentation_preset: str = "default",
+        image_backend: str = "auto",
         transform_config: TransformConfig | None = None,
         backbone: str | nn.Module | None = None,
         pin_memory: bool = True,
@@ -116,14 +125,47 @@ class DetectionDataModule(pl.LightningDataModule):
         self.image_column = image_column
         self.bbox_columns = bbox_columns
         self.label_column = label_column
-        self.image_size = image_size
+        self.image_size, transform_config = sync_datamodule_image_size(
+            image_size, 640, transform_config, "DetectionDataModule"
+        )
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.pin_memory = pin_memory
         self.persistent_workers = persistent_workers and num_workers > 0
         self.prefetch_factor = prefetch_factor
         self.min_bbox_area = min_bbox_area
+        if (
+            transform_config is not None
+            and transform_config.min_bbox_area != self.min_bbox_area
+        ):
+            if self.min_bbox_area != 0.0 and transform_config.min_bbox_area == 0.0:
+                transform_config = transform_config.with_overrides(
+                    min_bbox_area=self.min_bbox_area
+                )
+            elif self.min_bbox_area == 0.0 and transform_config.min_bbox_area != 0.0:
+                self.min_bbox_area = transform_config.min_bbox_area
+            else:
+                import warnings
+
+                warnings.warn(
+                    f"DetectionDataModule min_bbox_area ({self.min_bbox_area}) differs "
+                    f"from TransformConfig.min_bbox_area ({transform_config.min_bbox_area}). "
+                    f"Using DetectionDataModule.min_bbox_area={self.min_bbox_area} for both.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                transform_config = transform_config.with_overrides(
+                    min_bbox_area=self.min_bbox_area
+                )
         self.class_ids = class_ids
+
+        image_backend = validate_image_backend(image_backend)
+        if transform_config is not None and image_backend == "auto":
+            image_backend = transform_config.image_backend
+        self.image_backend = image_backend
+        self._resolved_image_backend = resolve_image_backend(
+            self.image_backend, transform_backend="albumentations"
+        )
 
         # Set default paths
         self.train_images_dir = (
@@ -168,26 +210,46 @@ class DetectionDataModule(pl.LightningDataModule):
         else:
             self.train_transforms = get_detection_transforms(
                 preset=augmentation_preset,
-                image_size=image_size,
+                image_size=self.image_size,
                 is_train=True,
             )
 
         if eval_transforms is not None:
             self.eval_transforms = eval_transforms
         elif not (transform_config is not None and backbone is not None):
-            self.eval_transforms = detection_eval_transforms(image_size=image_size)
+            self.eval_transforms = detection_eval_transforms(image_size=self.image_size)
 
         self.train_dataset = None
         self.val_dataset = None
         self.test_dataset = None
         self.num_classes: int | None = None
         self.class_names: list[str] | None = None
+        self._class_to_idx: dict[str, int] | None = None
 
     def setup(self, stage: str | None = None) -> None:
         if self.train_csv is not None:
             self._setup_csv(stage)
         else:
             self._setup_coco(stage)
+
+    def _resolve_csv_class_to_idx(self, img_dir: Path) -> dict[str, int] | None:
+        if self._class_to_idx is not None:
+            return self._class_to_idx
+        if self.train_csv is not None and self.train_csv.exists():
+            ref = CSVDetectionDataset(
+                csv_path=self.train_csv,
+                image_dir=img_dir,
+                image_column=self.image_column,
+                bbox_columns=self.bbox_columns,
+                label_column=self.label_column,
+                transform=None,
+                min_bbox_area=self.min_bbox_area,
+                image_backend=self._resolved_image_backend,
+            )
+            self._class_to_idx = ref.class_to_idx
+            self.num_classes = ref.num_classes
+            self.class_names = list(ref.class_names)
+        return self._class_to_idx
 
     def _setup_csv(self, stage: str | None) -> None:
         img_dir = self.image_dir or self.train_csv.parent
@@ -201,7 +263,9 @@ class DetectionDataModule(pl.LightningDataModule):
                 label_column=self.label_column,
                 transform=self.train_transforms,
                 min_bbox_area=self.min_bbox_area,
+                image_backend=self._resolved_image_backend,
             )
+            self._class_to_idx = self.train_dataset.class_to_idx
             self.num_classes = self.train_dataset.num_classes
             self.class_names = self.train_dataset.class_names
 
@@ -214,9 +278,33 @@ class DetectionDataModule(pl.LightningDataModule):
                     label_column=self.label_column,
                     transform=self.eval_transforms,
                     min_bbox_area=0.0,
+                    class_to_idx=self._class_to_idx,
+                    image_backend=self._resolved_image_backend,
                 )
 
+        if (
+            stage == "validate"
+            and self.val_dataset is None
+            and self.val_csv is not None
+        ):
+            class_to_idx = self._resolve_csv_class_to_idx(img_dir)
+            self.val_dataset = CSVDetectionDataset(
+                csv_path=self.val_csv,
+                image_dir=img_dir,
+                image_column=self.image_column,
+                bbox_columns=self.bbox_columns,
+                label_column=self.label_column,
+                transform=self.eval_transforms,
+                min_bbox_area=0.0,
+                class_to_idx=class_to_idx,
+                image_backend=self._resolved_image_backend,
+            )
+            if self.num_classes is None:
+                self.num_classes = self.val_dataset.num_classes
+                self.class_names = self.val_dataset.class_names
+
         if stage in ("test", None) and self.test_csv is not None:
+            class_to_idx = self._resolve_csv_class_to_idx(img_dir)
             self.test_dataset = CSVDetectionDataset(
                 csv_path=self.test_csv,
                 image_dir=img_dir,
@@ -225,6 +313,8 @@ class DetectionDataModule(pl.LightningDataModule):
                 label_column=self.label_column,
                 transform=self.eval_transforms,
                 min_bbox_area=0.0,
+                class_to_idx=class_to_idx,
+                image_backend=self._resolved_image_backend,
             )
             if self.num_classes is None:
                 self.num_classes = self.test_dataset.num_classes
@@ -238,6 +328,7 @@ class DetectionDataModule(pl.LightningDataModule):
                 transform=self.train_transforms,
                 min_bbox_area=self.min_bbox_area,
                 class_ids=self.class_ids,
+                image_backend=self._resolved_image_backend,
             )
             self.val_dataset = COCODetectionDataset(
                 images_dir=self.val_images_dir,
@@ -245,6 +336,7 @@ class DetectionDataModule(pl.LightningDataModule):
                 transform=self.eval_transforms,
                 min_bbox_area=0.0,  # Keep all boxes for evaluation
                 class_ids=self.class_ids,
+                image_backend=self._resolved_image_backend,
             )
             self.num_classes = self.train_dataset.num_classes
             self.class_names = self.train_dataset.class_names
@@ -256,6 +348,7 @@ class DetectionDataModule(pl.LightningDataModule):
                 transform=self.eval_transforms,
                 min_bbox_area=0.0,
                 class_ids=self.class_ids,
+                image_backend=self._resolved_image_backend,
             )
             if self.num_classes is None:
                 self.num_classes = self.test_dataset.num_classes
@@ -268,6 +361,7 @@ class DetectionDataModule(pl.LightningDataModule):
                 transform=self.eval_transforms,
                 min_bbox_area=0.0,
                 class_ids=self.class_ids,
+                image_backend=self._resolved_image_backend,
             )
             self.num_classes = self.val_dataset.num_classes
             self.class_names = self.val_dataset.class_names

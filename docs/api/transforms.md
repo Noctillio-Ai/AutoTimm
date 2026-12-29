@@ -10,7 +10,10 @@ Unified transform configuration for models and data modules.
 
 `TransformConfig` provides a single configuration interface for:
 
-- Transform presets (default, randaugment, autoaugment, etc.)
+- Transform presets (`default`, `randaugment`, `autoaugment`, `trivialaugment`, `light`, `strong`)
+- Explicit image decoding backend selection via `image_backend` (`"auto"`, `"pil"`, or `"opencv"`)
+- Square `int` and rectangular `(height, width)` `image_size`
+- Automatic Albumentations routing for detection, semantic segmentation, and instance segmentation tasks (without center-cropping eval images)
 - Model-specific normalization from timm
 - Inference-time preprocessing via `model.preprocess()`
 - Shared configuration between models and data modules
@@ -55,12 +58,14 @@ tensor = model.preprocess(image)  # Returns (1, 3, 224, 224)
 output = model(tensor)
 ```
 
-### With Custom Image Size
+### With Custom Image Size & `image_backend`
 
 ```python
+# Square int or rectangular (height, width) + explicit RGB image decoder
 config = TransformConfig(
-    image_size=384,
-    use_timm_config=True,  # Use model's mean/std
+    image_size=(384, 512),  # Or square int, e.g. 384
+    image_backend="pil",    # "auto", "pil", or "opencv"
+    use_timm_config=True,   # Use model's mean/std
 )
 
 model = ImageClassifier(
@@ -70,8 +75,8 @@ model = ImageClassifier(
     transform_config=config,
 )
 
-# Preprocessing now uses 384x384
-tensor = model.preprocess(image)  # Returns (1, 3, 384, 384)
+# Preprocessing now uses (384, 512)
+tensor = model.preprocess(image)  # Returns (1, 3, 384, 512)
 ```
 
 ### With Augmentation Preset
@@ -157,17 +162,18 @@ print(f"Input size: {data_config['input_size']}")  # (3, 224, 224)
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `preset` | `str` | `"default"` | Augmentation preset name |
-| `backend` | `str` | `"torchvision"` | `"torchvision"` or `"albumentations"` |
-| `image_size` | `int` | `224` | Target image size (square) |
+| `backend` | `Literal["torchvision", "albumentations"]` | `"torchvision"` | Transform backend (`"torchvision"` or `"albumentations"`). Automatically routes to Albumentations for detection, semantic segmentation, and instance segmentation tasks |
+| `image_backend` | `Literal["auto", "pil", "opencv"]` | `"auto"` | Image decoding backend (`"auto"`, `"pil"`, or `"opencv"`). Inherited by DataModules when their `image_backend="auto"` |
+| `image_size` | `int \| tuple[int, int]` | `224` | Target image size as square `int` or rectangular `(height, width)` tuple |
 | `use_timm_config` | `bool` | `True` | Use model's pretrained mean/std |
-| `mean` | `tuple[float, ...]` | `None` | Override normalization mean |
-| `std` | `tuple[float, ...]` | `None` | Override normalization std |
-| `interpolation` | `str` | `"bicubic"` | Resize interpolation mode |
-| `crop_pct` | `float` | `0.875` | Center crop percentage for eval |
+| `mean` | `tuple[float, ...] \| None` | `None` | Override normalization mean |
+| `std` | `tuple[float, ...] \| None` | `None` | Override normalization std |
+| `interpolation` | `str \| None` | `None` | Resize interpolation mode (model's pretrained value when `None` and `use_timm_config=True`, else `"bicubic"`) |
+| `crop_pct` | `float \| None` | `None` | Center crop percentage for classification eval (model's pretrained value when `None` and `use_timm_config=True`, else `0.875`) |
 | `min_bbox_area` | `float` | `0.0` | Detection: min bbox area |
 | `min_visibility` | `float` | `0.0` | Detection: min visibility |
 | `bbox_format` | `str` | `"coco"` | Detection: bbox format |
-| `ignore_index` | `int` | `255` | Segmentation: ignore index |
+| `ignore_index` | `int` | `255` | Segmentation: ignore index (propagated to `PadIfNeeded`/`Affine` `fill_mask`) |
 | `randaugment_num_ops` | `int` | `2` | RandAugment: number of ops |
 | `randaugment_magnitude` | `int` | `9` | RandAugment: magnitude |
 
@@ -207,11 +213,12 @@ Preprocess raw images for model inference.
 from PIL import Image
 import numpy as np
 
-# Single PIL image
+# Single PIL image or file path
 image = Image.open("test.jpg")
-tensor = model.preprocess(image)  # (1, 3, H, W)
+tensor = model.preprocess(image)       # (1, 3, H, W)
+tensor = model.preprocess("test.jpg")  # (1, 3, H, W)
 
-# List of PIL images
+# List of PIL images, numpy arrays, or file paths
 images = [Image.open(f"img{i}.jpg") for i in range(4)]
 tensor = model.preprocess(images)  # (4, 3, H, W)
 

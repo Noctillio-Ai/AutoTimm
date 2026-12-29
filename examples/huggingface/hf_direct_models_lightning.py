@@ -7,7 +7,7 @@ AutoImageProcessor classes.
 This approach gives you full control over model architecture and configuration.
 
 Usage:
-    python examples/hf_direct_models_lightning.py
+    python examples/huggingface/hf_direct_models_lightning.py
 """
 
 from __future__ import annotations

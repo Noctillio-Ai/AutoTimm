@@ -39,7 +39,28 @@ explainer = GradCAM(model, target_layer="backbone.layer3")
 # 3. Apply SmoothGrad for cleaner results
 ```
 
+## Vision Transformers: `AttentionRollout` / `AttentionFlow`
+
+`AttentionRollout` and `AttentionFlow` work natively on `timm` Vision Transformers (automatically disabling `fused_attn` during forward passes, restoring it on cleanup, and normalizing maps to `[0, 1]`) as well as standard `nn.MultiheadAttention` layers.
+
+**Best practice:** Always use a context manager so hooks and `fused_attn` flags are restored deterministically:
+
+```python
+from autotimm.interpretation import AttentionRollout
+
+with AttentionRollout(vit_model, head_fusion="mean") as rollout:
+    attention_map = rollout.explain(image)
+```
+
+If an attention method fails on a CNN backbone (e.g., ResNet), use `GradCAM`, `GradCAMPlusPlus`, or `IntegratedGradients` instead — attention methods require transformer attention modules.
+
+## Hook Leaks / Memory Growth Across Repeated Explanations
+
+Always use context managers (`with GradCAM(model) as cam:`, `with SmoothGrad(...) as smooth:`, `with FeatureVisualizer(model) as viz:`, `with BatchProcessor(...) as proc:`) to guarantee forward/backward hooks are removed immediately after use.
+
 ## Detection Explanations: No Explanations Generated
+
+`explain_detection()` natively supports `ObjectDetector`, `YOLOXDetector`, and `InstanceSegmentor` (and `autotimm interpret --task-class ...` supports all classification, detection, and segmentation tasks).
 
 **Solutions:**
 

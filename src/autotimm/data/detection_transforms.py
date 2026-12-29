@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from autotimm.data._image_io import normalize_image_size
 from autotimm.data.transforms import IMAGENET_MEAN, IMAGENET_STD
 
 
@@ -13,12 +14,19 @@ def _require_albumentations():
     except ImportError:
         raise ImportError(
             "Albumentations is required for detection transforms. "
-            "Install with: pip install autotimm[albumentations]"
+            "Install with: pip install albumentations"
         ) from None
 
 
+def _longest_max_size(A, height: int, width: int):
+    """Build LongestMaxSize supporting both square and rectangular (H, W) targets."""
+    if height == width:
+        return A.LongestMaxSize(max_size=height)
+    return A.LongestMaxSize(max_size_hw=(height, width))
+
+
 def detection_train_transforms(
-    image_size: int = 640,
+    image_size: int | tuple[int, int] = 640,
     min_area: float = 0.0,
     min_visibility: float = 0.0,
 ):
@@ -28,7 +36,7 @@ def detection_train_transforms(
     transformed consistently with images.
 
     Parameters:
-        image_size: Target image size (square).
+        image_size: Target image size (int for square, or (height, width) tuple).
         min_area: Minimum area ratio for bounding boxes to be kept.
         min_visibility: Minimum visibility ratio for bboxes after transform.
 
@@ -38,12 +46,13 @@ def detection_train_transforms(
     A = _require_albumentations()
     from albumentations.pytorch import ToTensorV2
 
+    h, w = normalize_image_size(image_size)
     return A.Compose(
         [
-            A.LongestMaxSize(max_size=image_size),
+            _longest_max_size(A, h, w),
             A.PadIfNeeded(
-                min_height=image_size,
-                min_width=image_size,
+                min_height=h,
+                min_width=w,
                 border_mode=0,
                 fill=(114, 114, 114),
             ),
@@ -68,7 +77,7 @@ def detection_train_transforms(
 
 
 def detection_strong_train_transforms(
-    image_size: int = 640,
+    image_size: int | tuple[int, int] = 640,
     min_area: float = 0.0,
     min_visibility: float = 0.0,
 ):
@@ -78,7 +87,7 @@ def detection_strong_train_transforms(
     random crop for improved generalization.
 
     Parameters:
-        image_size: Target image size (square).
+        image_size: Target image size (int for square, or (height, width) tuple).
         min_area: Minimum area ratio for bounding boxes to be kept.
         min_visibility: Minimum visibility ratio for bboxes after transform.
 
@@ -88,18 +97,19 @@ def detection_strong_train_transforms(
     A = _require_albumentations()
     from albumentations.pytorch import ToTensorV2
 
+    h, w = normalize_image_size(image_size)
     return A.Compose(
         [
             A.RandomResizedCrop(
-                size=(image_size, image_size),
+                size=(h, w),
                 scale=(0.5, 1.0),
                 ratio=(0.8, 1.2),
                 p=0.5,
             ),
-            A.LongestMaxSize(max_size=image_size),
+            _longest_max_size(A, h, w),
             A.PadIfNeeded(
-                min_height=image_size,
-                min_width=image_size,
+                min_height=h,
+                min_width=w,
                 border_mode=0,
                 fill=(114, 114, 114),
             ),
@@ -137,13 +147,13 @@ def detection_strong_train_transforms(
     )
 
 
-def detection_eval_transforms(image_size: int = 640):
+def detection_eval_transforms(image_size: int | tuple[int, int] = 640):
     """Evaluation transforms for object detection.
 
     Minimal transforms: resize to fit within image_size, pad, normalize.
 
     Parameters:
-        image_size: Target image size (square).
+        image_size: Target image size (int for square, or (height, width) tuple).
 
     Returns:
         Albumentations Compose with bbox support.
@@ -151,12 +161,13 @@ def detection_eval_transforms(image_size: int = 640):
     A = _require_albumentations()
     from albumentations.pytorch import ToTensorV2
 
+    h, w = normalize_image_size(image_size)
     return A.Compose(
         [
-            A.LongestMaxSize(max_size=image_size),
+            _longest_max_size(A, h, w),
             A.PadIfNeeded(
-                min_height=image_size,
-                min_width=image_size,
+                min_height=h,
+                min_width=w,
                 border_mode=0,
                 fill=(114, 114, 114),
             ),
@@ -178,7 +189,7 @@ DETECTION_PRESETS: dict[str, callable] = {
 
 def get_detection_transforms(
     preset: str = "default",
-    image_size: int = 640,
+    image_size: int | tuple[int, int] = 640,
     is_train: bool = True,
     **kwargs,
 ):

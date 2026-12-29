@@ -23,7 +23,7 @@ except PackageNotFoundError:
 
 # Import submodules for convenient access
 from autotimm import data, heads, interpretation, losses, tasks
-from autotimm.callbacks import JsonProgressCallback
+from autotimm.callbacks import GradualUnfreezeCallback, JsonProgressCallback
 from autotimm.cli import AutoTimmCLI
 from autotimm.cli import main as cli_main
 from autotimm.core import metrics as metrics_module
@@ -43,6 +43,7 @@ from autotimm.core.backbone import (
 from autotimm.core.loggers import LoggerConfig, LoggerManager
 from autotimm.core.logging import logger
 from autotimm.core.metrics import LoggingConfig, MetricConfig, MetricManager
+from autotimm.core.update_check import check_for_updates
 from autotimm.core.utils import (
     count_parameters,
     list_optimizers,
@@ -73,6 +74,7 @@ from autotimm.export import (
     export_checkpoint_to_torchscript,
     export_to_onnx,
     export_to_torchscript,
+    load_export_metadata,
     load_onnx,
     load_torchscript,
     validate_onnx_export,
@@ -128,7 +130,7 @@ from autotimm.tasks.instance_segmentation import InstanceSegmentor
 from autotimm.tasks.object_detection import ObjectDetector
 from autotimm.tasks.semantic_segmentation import SemanticSegmentor
 from autotimm.tasks.yolox_detector import YOLOXDetector
-from autotimm.training.trainer import AutoTrainer, TunerConfig
+from autotimm.training.trainer import AutoTrainer, TunerConfig, validate_compatibility
 
 # Create module aliases by registering them in sys.modules
 # This allows: import autotimm.loss, from autotimm.loss import DiceLoss, etc.
@@ -182,6 +184,8 @@ __all__ = [
     # Interpretation
     "GradCAM",
     "GradCAMPlusPlus",
+    # Callbacks
+    "GradualUnfreezeCallback",
     # Tasks
     "ImageClassifier",
     "ImageDataModule",
@@ -190,7 +194,6 @@ __all__ = [
     "IntegratedGradients",
     "InteractiveVisualizer",
     "InterpretationCallback",
-    # Callbacks
     "JsonProgressCallback",
     # Logging & Metrics
     "LoggerConfig",
@@ -252,6 +255,7 @@ __all__ = [
     # YOLOX Utils
     "list_yolox_models",
     "list_yolox_necks",
+    "load_export_metadata",
     "load_onnx",
     "load_torchscript",
     # Logging
@@ -266,6 +270,7 @@ __all__ = [
     "seed_everything",
     "task",
     "tasks",
+    "validate_compatibility",
     "validate_onnx_export",
     "validate_torchscript_export",
     "visualize_batch",
@@ -273,6 +278,4 @@ __all__ = [
 
 # Tell the user (once a day at most, in a background thread) when a newer
 # release is on PyPI. Disable with AUTOTIMM_DISABLE_UPDATE_CHECK=1.
-from autotimm.core.update_check import check_for_updates
-
 check_for_updates(__version__)

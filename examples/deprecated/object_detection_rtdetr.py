@@ -1,20 +1,24 @@
-"""RT-DETR (Real-Time DEtection TRansformer) for object detection.
+"""[DEPRECATED] RT-DETR (Real-Time DEtection TRansformer) for object detection.
 
-This example demonstrates:
-- Using RT-DETR with AutoTimm's data loading capabilities
-- End-to-end transformer-based detection (no NMS needed)
-- Integration with Hugging Face transformers library
-- Real-time performance with transformer architecture
-
-RT-DETR Architecture:
-- Efficient hybrid encoder (CNN + Transformer)
-- Transformer decoder with query-based detection
-- No anchor boxes or NMS required
-- Fast inference with high accuracy
-
-Note: This example requires the transformers library:
-    pip install transformers
+.. deprecated::
+    This script used a legacy external Hugging Face ``transformers`` wrapper
+    rather than AutoTimm's native ``ObjectDetector`` / ``YOLOXDetector`` APIs.
+    Use ``examples/computer_vision/object_detection_coco.py`` (which supports
+    4-stage transformer and ConvNeXt backbones such as
+    ``swin_tiny_patch4_window7_224`` and ``convnext_tiny`` out of the box) or
+    ``examples/computer_vision/yolox_official.py`` instead.
 """
+
+import warnings
+
+warnings.warn(
+    "examples/deprecated/object_detection_rtdetr.py is deprecated; "
+    "use examples/computer_vision/object_detection_coco.py (ObjectDetector with "
+    "4-stage backbones like swin_tiny_patch4_window7_224 or convnext_tiny) or "
+    "examples/computer_vision/yolox_official.py instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 import torch
 from transformers import RTDetrForObjectDetection, RTDetrImageProcessor

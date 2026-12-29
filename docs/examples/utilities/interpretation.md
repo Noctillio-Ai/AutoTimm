@@ -1,357 +1,252 @@
 ---
-description: Runnable AutoTimm examples for visual model interpretation using GradCAM, Integrated Gradients, Saliency, and feature maps.
+description: Runnable AutoTimm examples for model interpretation with context-managed GradCAM, ViT AttentionRollout/Flow, task adapters, metrics, and Plotly visualizations.
 ---
 
 # Model Interpretation Examples
 
-This page demonstrates model interpretation and visualization techniques for understanding predictions.
+Runnable examples demonstrating AutoTimm's interpretation toolkit across image classification, object detection, semantic segmentation, Vision Transformers, quantitative evaluation, and interactive Plotly dashboards.
 
-## Basic Interpretation
+## Core Interpretation Toolkit
 
-Visualize and interpret model predictions using various techniques.
+**Script:** [`examples/interpretation/interpretation_demo.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/interpretation/interpretation_demo.py)
+
+### High-Level Helpers & Context Managers
+
+Always use context managers (`with GradCAM(model) as cam:`) so forward and backward hooks are guaranteed to be cleaned up:
 
 ```python
-import autotimm as at  # recommended alias
-from autotimm import ImageClassifier
-from autotimm.interpretation import ModelInterpreter
-import torch
 from PIL import Image
 
+from autotimm import ImageClassifier
+from autotimm.interpretation import (
+    GradCAM,
+    GradCAMPlusPlus,
+    IntegratedGradients,
+    SmoothGrad,
+    compare_methods,
+    explain_prediction,
+    quick_explain,
+)
 
-def main():
-    # Load trained model
-    model = ImageClassifier.load_from_checkpoint("best-model.ckpt", compile_model=False)
-    model.eval()
-    
-    # Create interpreter
-    interpreter = ModelInterpreter(model)
-    
-    # Load and preprocess image
-    image = Image.open("test_image.jpg")
-    
-    # Get prediction with interpretation
-    result = interpreter.interpret(
-        image,
-        methods=["gradcam", "integrated_gradients", "occlusion"],
-        target_layer="layer4",  # ResNet final layer
-    )
-    
-    # Visualize results
-    interpreter.visualize(
-        image,
-        result,
-        save_path="interpretation_results.png",
-        show_original=True,
-    )
-    
-    # Print prediction details
-    print(f"Predicted class: {result['class']}")
-    print(f"Confidence: {result['confidence']:.2%}")
-    print(f"Attribution scores: {result['attributions']}")
+model = ImageClassifier.load_from_checkpoint("best-model.ckpt")
+model.eval()
+image = Image.open("test_image.jpg")
 
+# 1. One-line explanation
+res = quick_explain(model, image, save_path="quick_explanation.png")
+print(f"Predicted: {res['predicted_class']}, layer: {res['target_layer']}")
 
-if __name__ == "__main__":
-    main()
+# 2. Detailed explanation & multi-method comparison
+explain_prediction(model, image, method="gradcam++", save_path="detailed.png")
+compare_methods(model, image, methods=["gradcam", "gradcam++"], save_path="compare.png")
+
+# 3. Context-managed explainers (automatic hook cleanup)
+with GradCAM(model, target_layer="backbone.layer4") as cam:
+    heatmap = cam(image, target_class=5)
+
+with SmoothGrad(GradCAM(model), noise_level=0.15, num_samples=10) as sg:
+    smooth_heatmap = sg(image, target_class=5)
+
+with IntegratedGradients(model, baseline="black", steps=20) as ig:
+    ig_map = ig(image, target_class=5)
+    ig.visualize_polarity(ig_map, image, save_path="ig_polarity.png")
 ```
 
-**Interpretation Methods:**
+### Vision Transformer Attention (`AttentionRollout` & `AttentionFlow`)
 
-| Method | Description | Best For |
-|--------|-------------|----------|
-| GradCAM | Gradient-based class activation mapping | Quick visualization |
-| Integrated Gradients | Path integral of gradients | Precise attribution |
-| Occlusion | Systematically mask input regions | Understanding importance |
-| LIME | Local interpretable model approximation | Decision boundaries |
-| SHAP | Shapley values for feature importance | Comprehensive analysis |
+`AttentionRollout` and `AttentionFlow` automatically disable `timm`'s `fused_attn` during capture and restore it cleanly on context exit:
+
+```python
+from autotimm import ImageClassifier
+from autotimm.interpretation import AttentionFlow, AttentionRollout
+
+vit_model = ImageClassifier(backbone="vit_tiny_patch16_224", num_classes=10, compile_model="auto")
+vit_model.eval()
+
+with AttentionRollout(vit_model, head_fusion="mean", discard_ratio=0.9) as rollout:
+    rollout_map = rollout(image)
+    rollout.visualize(rollout_map, image, save_path="vit_rollout.png")
+
+with AttentionFlow(vit_model) as flow:
+    flow_map = flow(image, from_patch=50, layer_idx=-1)
+```
+
+### Detection & Segmentation Task Adapters
+
+Explain `ObjectDetector`, `YOLOXDetector`, and `SemanticSegmentor` natively:
+
+```python
+from autotimm import ObjectDetector, SemanticSegmentor
+from autotimm.interpretation import explain_detection, explain_segmentation
+
+# Object detection (ObjectDetector or YOLOXDetector)
+detector = ObjectDetector(backbone="resnet50", num_classes=80).eval()
+det_res = explain_detection(
+    detector,
+    image,
+    method="gradcam",
+    detection_threshold=0.25,
+    save_path="detection_explanation.png",
+)
+
+# Semantic segmentation
+segmentor = SemanticSegmentor(backbone="resnet50", num_classes=19, head_type="deeplabv3plus").eval()
+seg_res = explain_segmentation(
+    segmentor,
+    image,
+    target_class=0,
+    method="gradcam",
+    save_path="segmentation_explanation.png",
+)
+```
+
+### Feature Visualization, Callbacks, Batching & Caching
+
+```python
+from autotimm.interpretation import (
+    BatchProcessor,
+    ExplanationCache,
+    FeatureMonitorCallback,
+    FeatureVisualizer,
+    GradCAM,
+    InterpretationCallback,
+)
+
+# Inspect intermediate feature maps & layer activation statistics
+with FeatureVisualizer(model) as viz:
+    viz.plot_feature_maps(image, layer_name="backbone.layer3", num_features=16, save_path="features.png")
+    stats = viz.get_feature_statistics(image, layer_name="backbone.layer4")
+    viz.compare_layers(
+        image,
+        ["backbone.layer1", "backbone.layer2", "backbone.layer3", "backbone.layer4"],
+        save_path="layer_comparison.png",
+    )
+
+# High-throughput batch processing + disk/memory explanation cache
+cache = ExplanationCache(cache_dir="./explanation_cache", max_size_mb=200)
+with GradCAM(model) as cam:
+    heatmap = cache.get(image, method="gradcam", target_class=0)
+    if heatmap is None:
+        heatmap = cam(image, target_class=0)
+        cache.put(image, method="gradcam", explanation=heatmap, target_class=0)
+
+    processor = BatchProcessor(model, cam, batch_size=16)
+    heatmaps = processor.process_batch([image, image])
+
+# Training callbacks for AutoTrainer
+interp_cb = InterpretationCallback(sample_images=[image], method="gradcam", log_every_n_epochs=5)
+feat_cb = FeatureMonitorCallback(layer_names=["backbone.layer3", "backbone.layer4"], log_every_n_epochs=1)
+```
 
 ---
 
 ## Interpretation Metrics
 
-Evaluate interpretation quality with quantitative metrics.
+**Script:** [`examples/interpretation/interpretation_metrics_demo.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/interpretation/interpretation_metrics_demo.py)
+
+Quantitatively evaluate faithfulness, stability, sanity checks, and localization with `ExplanationMetrics`:
 
 ```python
-from autotimm.interpretation import ModelInterpreter, InterpretationMetrics
+from autotimm.interpretation import ExplanationMetrics, GradCAM
 
+with GradCAM(model) as explainer:
+    metrics = ExplanationMetrics(model, explainer)
 
-def main():
-    model = ImageClassifier.load_from_checkpoint("best-model.ckpt", compile_model=False)
-    interpreter = ModelInterpreter(model)
-    metrics = InterpretationMetrics()
-    
-    # Load test images
-    images = ["img1.jpg", "img2.jpg", "img3.jpg"]
-    
-    results = []
-    for img_path in images:
-        image = Image.open(img_path)
-        
-        # Get interpretation
-        result = interpreter.interpret(
-            image,
-            methods=["gradcam"],
-            target_layer="layer4",
-        )
-        
-        # Compute metrics
-        scores = metrics.evaluate(
-            result,
-            metrics=["faithfulness", "sensitivity", "complexity"],
-        )
-        
-        results.append({
-            "image": img_path,
-            "prediction": result["class"],
-            "faithfulness": scores["faithfulness"],
-            "sensitivity": scores["sensitivity"],
-            "complexity": scores["complexity"],
-        })
-    
-    # Summary statistics
-    for r in results:
-        print(f"{r['image']}: {r['prediction']}")
-        print(f"  Faithfulness: {r['faithfulness']:.3f}")
-        print(f"  Sensitivity: {r['sensitivity']:.3f}")
-        print(f"  Complexity: {r['complexity']:.3f}")
+    # Faithfulness (lower deletion AUC and higher insertion AUC are better)
+    deletion = metrics.deletion(image, steps=20)
+    insertion = metrics.insertion(image, steps=20)
 
+    # Stability under input noise (lower is more stable)
+    sensitivity = metrics.sensitivity_n(image, n_samples=20, noise_level=0.15)
 
-if __name__ == "__main__":
-    main()
+    # Sanity checks & localization
+    param_check = metrics.model_parameter_randomization_test(image)
+    pointing = metrics.pointing_game(image, bbox=[75, 75, 150, 150])
+
+    # Or run the entire suite at once
+    all_results = metrics.evaluate_all(image, bbox=[75, 75, 150, 150])
+    print(f"Deletion AUC: {all_results['deletion']['auc']:.3f}")
+    print(f"Insertion AUC: {all_results['insertion']['auc']:.3f}")
+    print(f"Sensitivity-n: {all_results['sensitivity']['sensitivity']:.4f}")
 ```
-
-**Interpretation Metrics:**
-
-- **Faithfulness**: How well the interpretation reflects the model's actual reasoning
-- **Sensitivity**: How much the interpretation changes with small input perturbations
-- **Complexity**: Sparsity and simplicity of the interpretation
-- **Stability**: Consistency of interpretations across similar inputs
-
----
-
-## Interpretation Phase 2
-
-Advanced interpretation techniques including counterfactual explanations.
-
-```python
-from autotimm.interpretation import ModelInterpreter, CounterfactualGenerator
-
-
-def main():
-    model = ImageClassifier.load_from_checkpoint("best-model.ckpt", compile_model=False)
-    interpreter = ModelInterpreter(model)
-    cf_generator = CounterfactualGenerator(model)
-    
-    image = Image.open("test_image.jpg")
-    
-    # Original prediction
-    original_result = interpreter.interpret(image)
-    print(f"Original: {original_result['class']} ({original_result['confidence']:.2%})")
-    
-    # Generate counterfactual
-    counterfactual = cf_generator.generate(
-        image,
-        target_class="different_class",
-        max_iterations=100,
-        regularization=0.01,
-    )
-    
-    # Compare original and counterfactual
-    cf_result = interpreter.interpret(counterfactual["image"])
-    print(f"Counterfactual: {cf_result['class']} ({cf_result['confidence']:.2%})")
-    print(f"Distance: {counterfactual['distance']:.4f}")
-    
-    # Visualize changes
-    interpreter.visualize_counterfactual(
-        original_image=image,
-        counterfactual_image=counterfactual["image"],
-        save_path="counterfactual_comparison.png",
-    )
-
-
-if __name__ == "__main__":
-    main()
-```
-
-**Counterfactual Explanations:**
-
-- **What-If Analysis**: "What changes would flip the prediction?"
-- **Minimal Perturbations**: Find smallest changes needed
-- **Feature Importance**: Identify most influential features
-- **Decision Boundaries**: Understand classification boundaries
-
----
-
-## Interpretation Phase 3
-
-Comprehensive interpretation with multiple techniques and analysis.
-
-```python
-from autotimm.interpretation import (
-    ModelInterpreter,
-    InterpretationMetrics,
-    InterpretationComparison,
-)
-
-
-def main():
-    model = ImageClassifier.load_from_checkpoint("best-model.ckpt", compile_model=False)
-    interpreter = ModelInterpreter(model)
-    metrics = InterpretationMetrics()
-    comparison = InterpretationComparison()
-    
-    image = Image.open("test_image.jpg")
-    
-    # Run multiple interpretation methods
-    methods = ["gradcam", "integrated_gradients", "occlusion", "lime", "shap"]
-    results = {}
-    
-    for method in methods:
-        result = interpreter.interpret(
-            image,
-            methods=[method],
-            target_layer="layer4",
-        )
-        
-        # Evaluate each method
-        scores = metrics.evaluate(result)
-        results[method] = {
-            "interpretation": result,
-            "scores": scores,
-        }
-    
-    # Compare methods
-    comparison_result = comparison.compare(
-        results,
-        metrics=["faithfulness", "sensitivity", "agreement"],
-    )
-    
-    # Visualize comparison
-    comparison.visualize_comparison(
-        comparison_result,
-        save_path="method_comparison.png",
-    )
-    
-    # Print best method
-    best_method = comparison_result["best_method"]
-    print(f"Best interpretation method: {best_method}")
-    print(f"Scores: {results[best_method]['scores']}")
-
-
-if __name__ == "__main__":
-    main()
-```
-
-**Method Comparison Criteria:**
-
-- **Agreement**: How similar are different methods' results?
-- **Consistency**: Do methods agree on important regions?
-- **Computational Cost**: Time and memory requirements
-- **Interpretability**: How easy to understand and explain?
 
 ---
 
 ## Interactive Visualization
 
-Create interactive visualizations for exploring interpretations.
+**Script:** [`examples/interpretation/interactive_visualization_demo.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/interpretation/interactive_visualization_demo.py)
+
+Create explorable Plotly HTML overlays, multi-method comparisons, and standalone HTML reports (requires `pip install plotly`):
 
 ```python
-from autotimm.interpretation import InteractiveVisualizer
-import gradio as gr
+from autotimm.interpretation import (
+    GradCAM,
+    GradCAMPlusPlus,
+    IntegratedGradients,
+    InteractiveVisualizer,
+)
 
+viz = InteractiveVisualizer(model)
 
-def main():
-    model = ImageClassifier.load_from_checkpoint("best-model.ckpt", compile_model=False)
-    visualizer = InteractiveVisualizer(model)
-    
-    # Create interactive interface
-    def interpret_image(image, method, target_layer):
-        result = visualizer.interpret(
-            image,
-            method=method,
-            target_layer=target_layer,
-        )
-        return visualizer.create_visualization(result)
-    
-    # Build Gradio interface
-    interface = gr.Interface(
-        fn=interpret_image,
-        inputs=[
-            gr.Image(type="pil", label="Input Image"),
-            gr.Dropdown(
-                choices=["gradcam", "integrated_gradients", "occlusion", "lime"],
-                value="gradcam",
-                label="Interpretation Method",
-            ),
-            gr.Dropdown(
-                choices=["layer1", "layer2", "layer3", "layer4"],
-                value="layer4",
-                label="Target Layer",
-            ),
-        ],
-        outputs=gr.Image(type="pil", label="Interpretation"),
-        title="Model Interpretation Explorer",
-        description="Explore different interpretation methods for image classification",
+with (
+    GradCAM(model) as cam,
+    GradCAMPlusPlus(model) as cam_pp,
+    IntegratedGradients(model, baseline="black", steps=20) as ig,
+):
+    viz.visualize_explanation(
+        image,
+        cam,
+        title="GradCAM Interactive Explanation",
+        colorscale="Viridis",
+        opacity=0.6,
+        save_path="interactive_gradcam.html",
     )
-    
-    interface.launch(share=True)
 
+    viz.compare_methods(
+        image,
+        {"GradCAM": cam, "GradCAM++": cam_pp, "IntegratedGradients": ig},
+        save_path="interactive_comparison.html",
+    )
 
-if __name__ == "__main__":
-    main()
+    viz.create_report(
+        image,
+        cam,
+        include_statistics=True,
+        include_top_regions=True,
+        save_path="comprehensive_report.html",
+    )
 ```
 
-**Interactive Features:**
+---
 
-- **Real-time interpretation**: See results as you change settings
-- **Method comparison**: Switch between interpretation methods
-- **Layer selection**: Explore different network layers
-- **Parameter tuning**: Adjust interpretation parameters
-- **Export results**: Save interpretations and visualizations
+## Unified CLI (`autotimm interpret`)
+
+Run interpretation directly on any trained classification, detection, YOLOX, or segmentation checkpoint from the command line:
+
+```bash
+# CNN checkpoint with GradCAM and GradCAM++
+autotimm interpret \
+    --checkpoint best-model.ckpt \
+    --image photo.jpg \
+    --methods gradcam gradcampp \
+    --output-dir outputs/interpret/
+
+# Vision Transformer checkpoint with attention rollout and flow
+autotimm interpret \
+    --checkpoint vit-model.ckpt \
+    --image photo.jpg \
+    --methods attention_rollout attention_flow \
+    --output-dir outputs/vit_interpret/
+```
 
 ---
 
 ## Comprehensive Tutorial
 
-The [`comprehensive_interpretation_tutorial.ipynb`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/interpretation/comprehensive_interpretation_tutorial.ipynb) notebook provides a complete guide to model interpretation.
-
-**Topics Covered:**
-
-1. **Setup and Installation**
-   - Required dependencies
-   - Model loading and preparation
-
-2. **Basic Interpretation**
-   - GradCAM visualization
-   - Integrated Gradients
-   - Occlusion sensitivity
-
-3. **Advanced Techniques**
-   - LIME explanations
-   - SHAP values
-   - Counterfactual generation
-
-4. **Quantitative Evaluation**
-   - Interpretation metrics
-   - Method comparison
-   - Statistical analysis
-
-5. **Practical Applications**
-   - Debugging models
-   - Understanding failures
-   - Building trust in predictions
-
-6. **Interactive Tools**
-   - Building dashboards
-   - User interfaces
-   - Real-time interpretation
-
-**Running the Notebook:**
+The [`comprehensive_interpretation_tutorial.ipynb`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/interpretation/comprehensive_interpretation_tutorial.ipynb) Jupyter notebook walks through GradCAM, Integrated Gradients, ViT attention, quantitative metrics, and interactive visualizations end-to-end.
 
 ```bash
-# Install Jupyter
 pip install jupyter notebook
-
-# Launch notebook
 jupyter notebook examples/interpretation/comprehensive_interpretation_tutorial.ipynb
 ```
 
@@ -362,17 +257,11 @@ jupyter notebook examples/interpretation/comprehensive_interpretation_tutorial.i
 ```bash
 python examples/interpretation/interpretation_demo.py
 python examples/interpretation/interpretation_metrics_demo.py
-python examples/interpretation/interpretation_phase2_demo.py
-python examples/interpretation/interpretation_phase3_demo.py
 python examples/interpretation/interactive_visualization_demo.py
-
-# Run the comprehensive notebook
-jupyter notebook examples/interpretation/comprehensive_interpretation_tutorial.ipynb
 ```
 
 ## See Also
 
-- [Interpretation User Guide](../../user-guide/interpretation/index.md) - Full interpretation documentation
-- [Interpretation Metrics Guide](../../user-guide/interpretation/metrics.md) - Interpretation metrics reference
-- [Interactive Visualizations Guide](../../user-guide/interpretation/interactive-visualizations.md) - Visualization tools and techniques
-
+- [Interpretation User Guide](../../user-guide/interpretation/index.md)
+- [Interpretation Metrics Guide](../../user-guide/interpretation/metrics.md)
+- [Interactive Visualizations Guide](../../user-guide/interpretation/interactive-visualizations.md)

@@ -19,7 +19,13 @@ pip install autotimm
 ```python
 from autotimm import YOLOXDetector, DetectionDataModule, AutoTrainer
 
-model = YOLOXDetector(model_name="yolox-s", num_classes=80)
+# Set pretrained=True to load official Megvii COCO backbone & PAFPN weights
+model = YOLOXDetector(
+    model_name="yolox-s",
+    num_classes=80,
+    pretrained=True,
+    metrics="default",
+)
 data = DetectionDataModule(data_dir="./coco", image_size=640, batch_size=64)
 trainer = AutoTrainer(max_epochs=300, precision="16-mixed")
 trainer.fit(model, datamodule=data)
@@ -89,7 +95,7 @@ model = YOLOXDetector(
 model = YOLOXDetector(
     model_name="yolox-s",
     lr=0.001,            # Custom LR
-    optimizer="adamw",   # Different optimizer
+    optimizer="adamw",   # "sgd", "adam", "adamw", "rmsprop", or dict
     scheduler="cosine",  # Standard cosine
     total_epochs=100,    # Fewer epochs
 )
@@ -98,14 +104,13 @@ model = YOLOXDetector(
 ## Inference
 
 ```python
-import torch
 from autotimm import YOLOXDetector
 
-model = YOLOXDetector.load_from_checkpoint("checkpoint.ckpt", compile_model=False)
-model.eval()
+# Compiled checkpoints adapt automatically on load
+model = YOLOXDetector.load_from_checkpoint("checkpoint.ckpt")
 
-images = torch.randn(1, 3, 640, 640)
-predictions = model.predict(images)
+# Direct inference from path, PIL Image, numpy array, tensor, or list
+predictions = model.predict("street.jpg")
 
 for pred in predictions:
     boxes = pred["boxes"]    # [N, 4]
@@ -209,6 +214,6 @@ list_yolox_models(verbose=True)
 info = get_yolox_model_info("yolox-s")
 
 # Inference
-model = YOLOXDetector.load_from_checkpoint("checkpoint.ckpt", compile_model=False)
-predictions = model.predict(images)
+model = YOLOXDetector.load_from_checkpoint("checkpoint.ckpt")
+predictions = model.predict("street.jpg")
 ```

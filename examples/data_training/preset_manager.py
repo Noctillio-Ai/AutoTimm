@@ -1,58 +1,93 @@
-"""Example: Using the preset manager to choose the best transform backend.
+"""Choose transform backends, presets, and image decoding backends with the preset manager.
 
-This example demonstrates how to use the preset manager to get recommendations
-for choosing between torchvision and albumentations backends based on your task.
+This example demonstrates:
+- Getting task-aware recommendations via ``recommend_backend()``
+- Converting recommendations to ``TransformConfig`` with ``image_backend``
+  (``"auto" | "pil" | "opencv"``) and square or rectangular ``image_size``
+- Discovering presets with ``list_transform_presets()``
+- Comparing torchvision vs. Albumentations via ``compare_backends()``
+
+Usage:
+    python examples/data_training/preset_manager.py
 """
 
-from autotimm import compare_backends, recommend_backend
+from autotimm import (
+    TransformConfig,
+    compare_backends,
+    list_transform_presets,
+    recommend_backend,
+)
 
 
 def example_classification():
-    """Example: Get recommendation for image classification."""
+    """Get a recommendation for image classification and configure image_backend."""
     print("=" * 70)
     print("EXAMPLE 1: Image Classification")
     print("=" * 70)
 
-    # Simple classification
     rec = recommend_backend(task="classification")
     print(rec)
     print()
 
-    # Create config from recommendation
-    config = rec.to_config(image_size=224)
-    print(f"Created config: backend={config.backend}, preset={config.preset}")
+    # Convert recommendation to TransformConfig with explicit image_backend
+    config = rec.to_config(image_size=224, image_backend="auto")
+    print(
+        f"Created config: backend={config.backend}, preset={config.preset}, "
+        f"image_backend={config.image_backend}, image_size={config.image_size}"
+    )
     print()
 
 
 def example_classification_advanced():
-    """Example: Advanced augmentation for classification."""
+    """Advanced Albumentations augmentation for classification with OpenCV decoding."""
     print("=" * 70)
-    print("EXAMPLE 2: Classification with Advanced Augmentation")
+    print("EXAMPLE 2: Classification with Albumentations + image_backend")
     print("=" * 70)
 
     rec = recommend_backend(task="classification", needs_advanced_augmentation=True)
     print(rec)
     print()
 
+    # Explicit TransformConfig with Albumentations + OpenCV decoding
+    albu_config = TransformConfig(
+        backend="albumentations",
+        preset="strong",
+        image_backend="opencv",  # Options: "auto", "pil", "opencv"
+        image_size=224,
+    )
+    print(f"Albumentations config: {albu_config.to_dict()}")
+    print(
+        f"Available albumentations presets: "
+        f"{list_transform_presets(backend='albumentations')}"
+    )
+    print()
+
 
 def example_object_detection():
-    """Example: Get recommendation for object detection."""
+    """Get recommendation for object detection with rectangular image_size."""
     print("=" * 70)
-    print("EXAMPLE 3: Object Detection")
+    print("EXAMPLE 3: Object Detection (Rectangular image_size)")
     print("=" * 70)
 
     rec = recommend_backend(task="detection")
     print(rec)
     print()
 
-    # Create config
-    config = rec.to_config(image_size=640, min_bbox_area=10)
-    print(f"Config created - backend: {config.backend}, preset: {config.preset}")
+    # image_size accepts int (640) or rectangular (height, width) tuple
+    config = rec.to_config(
+        image_size=(384, 512),
+        image_backend="opencv",
+        min_bbox_area=10,
+    )
+    print(
+        f"Config created - backend={config.backend}, preset={config.preset}, "
+        f"image_size={config.image_size}, image_backend={config.image_backend}"
+    )
     print()
 
 
 def example_segmentation():
-    """Example: Get recommendation for semantic segmentation."""
+    """Get recommendation for semantic segmentation."""
     print("=" * 70)
     print("EXAMPLE 4: Semantic Segmentation")
     print("=" * 70)
@@ -61,9 +96,16 @@ def example_segmentation():
     print(rec)
     print()
 
+    config = rec.to_config(image_size=(384, 512), image_backend="pil")
+    print(
+        f"Segmentation config: backend={config.backend}, preset={config.preset}, "
+        f"image_backend={config.image_backend}"
+    )
+    print()
+
 
 def example_speed_priority():
-    """Example: Prioritize transform speed."""
+    """Prioritize transform speed."""
     print("=" * 70)
     print("EXAMPLE 5: Prioritize Speed")
     print("=" * 70)
@@ -73,70 +115,43 @@ def example_speed_priority():
     print()
 
 
-def example_custom_requirements():
-    """Example: Custom requirements combination."""
-    print("=" * 70)
-    print("EXAMPLE 6: Custom Requirements")
-    print("=" * 70)
-
-    # Complex scenario: detection with advanced augmentation
-    rec = recommend_backend(
-        task="detection",
-        needs_advanced_augmentation=True,
-        needs_spatial_transforms=True,
-    )
-    print(rec)
-    print()
-
-
 def example_compare_backends():
-    """Example: Compare backends side by side."""
-    print("\n")
+    """Compare torchvision and Albumentations backends side by side."""
     print("=" * 70)
-    print("EXAMPLE 7: Backend Comparison")
+    print("EXAMPLE 6: Backend Comparison")
     print("=" * 70)
     print()
 
-    # This will print a nice comparison table
     comparison = compare_backends(verbose=True)
 
-    # You can also access the data programmatically
-    print("\n\nProgrammatic access:")
+    print("\nProgrammatic access:")
     print(f"Torchvision presets: {comparison['torchvision']['presets']}")
     print(f"Albumentations presets: {comparison['albumentations']['presets']}")
 
 
-def example_interactive():
-    """Example: Interactive recommendation."""
-    print("\n")
+def example_summary_across_tasks():
+    """Inspect recommended backend and preset across all vision tasks."""
+    print("\n" + "=" * 70)
+    print("EXAMPLE 7: Recommendations Across Tasks")
     print("=" * 70)
-    print("EXAMPLE 8: Interactive Recommendation")
-    print("=" * 70)
-    print()
 
-    # Simulate user choosing different options
-    tasks = ["classification", "detection", "segmentation"]
-
+    tasks = ["classification", "detection", "segmentation", "instance_segmentation"]
     for task in tasks:
-        print(f"\nTask: {task}")
-        print("-" * 50)
         rec = recommend_backend(task=task)
-        print(f"Backend: {rec.backend}")
-        print(f"Preset: {rec.preset}")
-        print(f"Reasoning: {rec.reasoning}")
+        print(f"\nTask: {task}")
+        print(f"  Backend: {rec.backend} | Preset: {rec.preset}")
+        print(f"  Reasoning: {rec.reasoning}")
 
 
 if __name__ == "__main__":
-    # Run all examples
     example_classification()
     example_classification_advanced()
     example_object_detection()
     example_segmentation()
     example_speed_priority()
-    example_custom_requirements()
     example_compare_backends()
-    example_interactive()
+    example_summary_across_tasks()
 
     print("\n" + "=" * 70)
-    print("All examples completed!")
+    print("All preset manager examples completed!")
     print("=" * 70)

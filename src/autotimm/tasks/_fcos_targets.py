@@ -358,7 +358,9 @@ def decode_fcos_detections(
             scores = torch.cat(all_scores, dim=0)
             labels = torch.cat(all_labels, dim=0)
 
-            keep_indices = ops.batched_nms(boxes, scores, labels, nms_thresh)
+            keep_indices = ops.batched_nms(
+                boxes.float(), scores.float(), labels, nms_thresh
+            )
             keep_indices = keep_indices[:max_detections_per_image]
 
             boxes = boxes[keep_indices]

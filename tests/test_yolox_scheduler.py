@@ -23,11 +23,13 @@ def test_yolox_scheduler_warmup():
     assert abs(optimizer.param_groups[0]["lr"] - 0.01 / 5) < 1e-6
 
     # Epoch 1: 2/5 of base_lr
+    optimizer.step()
     scheduler.step()
     assert abs(optimizer.param_groups[0]["lr"] - 0.01 * 2 / 5) < 1e-6
 
     # Epoch 4 (last warmup epoch) reaches base_lr
     for _ in range(3):
+        optimizer.step()
         scheduler.step()
     assert abs(optimizer.param_groups[0]["lr"] - 0.01) < 1e-6
 
@@ -47,10 +49,12 @@ def test_yolox_scheduler_cosine_decay():
 
     # Skip warmup
     for _ in range(5):
+        optimizer.step()
         scheduler.step()
 
     # During cosine decay, LR should decrease smoothly
     lr_after_warmup = optimizer.param_groups[0]["lr"]
+    optimizer.step()
     scheduler.step()
     lr_after_first_decay = optimizer.param_groups[0]["lr"]
 
@@ -73,6 +77,7 @@ def test_yolox_scheduler_no_aug_phase():
 
     # Go to no-aug phase (last 15 epochs)
     for _ in range(300 - 15):
+        optimizer.step()
         scheduler.step()
 
     # LR should be at minimum during no-aug phase
@@ -80,6 +85,7 @@ def test_yolox_scheduler_no_aug_phase():
 
     # Should stay at minimum for remaining epochs
     for _ in range(14):
+        optimizer.step()
         scheduler.step()
         assert abs(optimizer.param_groups[0]["lr"] - 0.01 * 0.05) < 1e-6
 
@@ -99,11 +105,13 @@ def test_yolox_scheduler_linear_decay():
 
     # Skip warmup
     for _ in range(5):
+        optimizer.step()
         scheduler.step()
 
     # During linear decay, LR should decrease linearly
     lr_values = []
     for _ in range(10):
+        optimizer.step()
         scheduler.step()
         lr_values.append(optimizer.param_groups[0]["lr"])
 
@@ -127,6 +135,7 @@ def test_yolox_warmup_lr():
 
     # After warmup, should be at base LR
     for _ in range(5):
+        optimizer.step()
         scheduler.step()
 
     assert abs(optimizer.param_groups[0]["lr"] - 0.01) < 1e-6
@@ -153,6 +162,7 @@ def test_yolox_scheduler_multiple_param_groups():
 
     # After warmup, should be at respective base LRs
     for _ in range(5):
+        optimizer.step()
         scheduler.step()
 
     assert abs(optimizer.param_groups[0]["lr"] - 0.01) < 1e-6
@@ -180,6 +190,7 @@ def test_yolox_scheduler_shrinks_phases_on_short_runs():
     lrs = []
     for _ in range(10):
         lrs.append(optimizer.param_groups[0]["lr"])
+        optimizer.step()
         scheduler.step()
 
     assert all(lr > 0 for lr in lrs)

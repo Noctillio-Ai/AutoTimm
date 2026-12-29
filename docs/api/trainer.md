@@ -4,7 +4,7 @@ description: 'API reference for AutoTimm AutoTrainer and TunerConfig: PyTorch Li
 
 # AutoTrainer & TunerConfig
 
-Configured PyTorch Lightning Trainer with auto-tuning support. For YAML-config-driven training from the command line, see [AutoTimmCLI](cli.md).
+Configured PyTorch Lightning Trainer with auto-tuning support. For YAML-config-driven training from the command line, see [AutoTimmCLI](cli.md). For the full guide to task metrics, optimizers, and LR schedulers, see [Metrics, Optimizers & LR Schedulers](../user-guide/training/optimizers-schedulers-metrics.md), and for transformer fine-tuning recipes see [Fine-Tuning & Training Vision Transformers](../user-guide/guides/transformer-training.md).
 
 ## AutoTrainer
 
@@ -18,7 +18,31 @@ A convenience wrapper around `pl.Trainer` with sensible defaults for AutoTimm.
       members:
         - __init__
         - fit
+        - test
         - tuner_config
+
+## validate_compatibility
+
+Validate that a task model and DataModule agree on integer settings (`num_classes` vs. `num_classes`/`num_labels`, and `ignore_index`) before training starts. Called automatically by `AutoTrainer.fit()` (both before tuning and right after `datamodule.setup("fit")`), and also available for standalone use from `autotimm`.
+
+### API Reference
+
+::: autotimm.validate_compatibility
+    options:
+      show_source: true
+
+### Usage Example
+
+```python
+from autotimm import ImageClassifier, ImageDataModule, validate_compatibility
+
+data = ImageDataModule(data_dir="./data", dataset_name="CIFAR10")
+data.setup("fit")
+model = ImageClassifier(backbone="resnet18", num_classes=10, metrics="default")
+
+# Raises ValueError with an actionable message if num_classes or ignore_index mismatch
+validate_compatibility(model, data)
+```
 
 ### Usage Examples
 
@@ -136,7 +160,7 @@ trainer.fit(model, datamodule=data)
 | `seed` | `int \| None` | `None` | Random seed for reproducibility. Set to `None` to disable seeding |
 | `deterministic` | `bool` | `False` | Enable deterministic algorithms for reproducibility. May impact performance |
 | `use_autotimm_seeding` | `bool` | `False` | Use AutoTimm's `seed_everything()` instead of Lightning's built-in seeding |
-| `checkpoint_monitor` | `str \| None` | `"val/loss"` | Metric for checkpointing |
+| `checkpoint_monitor` | `str \| None` | `"auto"` | Metric for checkpointing. `"auto"` tracks the task's primary metric (`val/map` for detection, mask mAP for instance segmentation, `val/loss` otherwise) |
 | `checkpoint_mode` | `str` | `"min"` | `"max"` or `"min"` |
 | `callbacks` | `list \| None` | `None` | Lightning callbacks |
 | `default_root_dir` | `str` | `"."` | Root directory |
@@ -148,6 +172,48 @@ trainer.fit(model, datamodule=data)
 | `json_progress` | `bool` | `False` | Enable JSON progress reporting |
 | `json_progress_every_n_steps` | `int` | `10` | JSON progress reporting frequency |
 | `json_progress_log_file` | `str \| None` | `None` | File path for JSON progress logs |
+
+---
+
+## GradualUnfreezeCallback
+
+Progressively unfreeze backbone blocks/stages during a single `trainer.fit()` run, keeping still-frozen blocks in `eval()` mode, dynamically adding unfrozen parameter groups to the active optimizer, and synchronizing active LR schedulers. Exported from both `autotimm` and `autotimm.callbacks`.
+
+### API Reference
+
+::: autotimm.GradualUnfreezeCallback
+    options:
+      show_source: true
+
+### Usage Example
+
+```python
+from autotimm import AutoTrainer, GradualUnfreezeCallback, ImageClassifier
+
+model = ImageClassifier(
+    backbone="vit_small_patch16_224",
+    num_classes=10,
+    lr=1e-3,
+    scheduler="cosine",
+    warmup_epochs=2,
+    metrics="default",
+)
+
+trainer = AutoTrainer(
+    max_epochs=20,
+    precision="bf16-mixed",
+    gradient_clip_val=1.0,
+    tuner_config=False,
+    callbacks=[
+        GradualUnfreezeCallback(
+            unfreeze_epoch=3,
+            blocks_per_step=2,
+            backbone_lr_mult=0.1,
+        )
+    ],
+)
+trainer.fit(model, datamodule=data)
+```
 
 ---
 

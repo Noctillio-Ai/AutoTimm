@@ -57,6 +57,7 @@ def test_object_detector_yolox():
         detection_arch="yolox",
         metrics=None,
         compile_model=False,  # Disable for isinstance check
+        deterministic=False,
     )
 
     # Check that YOLOXHead was created
@@ -80,6 +81,7 @@ def test_object_detector_yolox_training_step():
         num_classes=10,
         detection_arch="yolox",
         metrics=None,
+        deterministic=False,
     )
 
     # Create dummy batch
@@ -111,6 +113,7 @@ def test_object_detector_yolox_inference():
         detection_arch="yolox",
         metrics=None,
         score_thresh=0.05,
+        deterministic=False,
     )
     model.eval()
 
@@ -135,6 +138,7 @@ def test_object_detector_fcos_vs_yolox():
         detection_arch="fcos",
         metrics=None,
         compile_model=False,  # Disable for consistent testing
+        deterministic=False,
     )
 
     # YOLOX model
@@ -144,6 +148,7 @@ def test_object_detector_fcos_vs_yolox():
         detection_arch="yolox",
         metrics=None,
         compile_model=False,  # Disable for consistent testing
+        deterministic=False,
     )
 
     images = torch.randn(1, 3, 640, 640)
@@ -169,4 +174,5 @@ def test_invalid_detection_arch():
             backbone="resnet18",
             num_classes=80,
             detection_arch="invalid_arch",
+            deterministic=False,
         )

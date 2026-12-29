@@ -34,7 +34,29 @@ The [`segmentation_inference.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/
 
 ## Quick Start
 
-### Basic Inference
+### Direct Inference with `model.predict()`
+
+`SemanticSegmentor.predict()` accepts a file path (`str` / `Path`), `PIL.Image`, `np.ndarray`, `torch.Tensor`, or a list of images directly. It automatically upsamples output logits/masks back to the input spatial resolution and preserves `model.training`:
+
+```python
+import torch
+from autotimm import SemanticSegmentor
+
+# Load checkpoint (compiled checkpoints adapt automatically on load)
+model = SemanticSegmentor.load_from_checkpoint("best-segmentor.ckpt")
+
+# Predicted class indices [1, H, W] at input resolution
+mask = model.predict("street_scene.jpg")
+
+# Or get upsampled logits [1, num_classes, H, W] for probabilities
+logits = model.predict("street_scene.jpg", return_logits=True)
+probs = torch.softmax(logits, dim=1)
+
+# Batch prediction from multiple paths
+masks = model.predict(["street1.jpg", "street2.jpg"])  # [2, H, W]
+```
+
+### Using the Helper Script (`examples/logging_inference/segmentation_inference.py`)
 
 ```python
 from examples.segmentation_inference import (
@@ -450,9 +472,9 @@ The demo demonstrates:
 
 ## Advanced Usage
 
-### Using model.preprocess() Directly
+### Using `model.predict()` with Preprocessed Tensors
 
-If you prefer to use the model's built-in preprocessing:
+If you already have a normalized tensor from `model.preprocess()`:
 
 ```python
 from PIL import Image
@@ -464,14 +486,11 @@ image = Image.open("test.jpg").convert("RGB")
 # Preprocess using model's config
 input_tensor = model.preprocess(image)  # Returns (1, 3, H, W) tensor
 
-# Predict
-with torch.inference_mode():
-    logits = model.predict(input_tensor)  # Returns (1, num_classes, H, W)
+# Predict class mask (upsampled to input_tensor's H, W)
+mask = model.predict(input_tensor)[0].cpu().numpy()  # (H, W)
 
-# Get class predictions
-mask = logits.argmax(dim=1)[0].cpu().numpy()  # (H, W)
-
-# Get probabilities
+# Or request raw logits for probabilities
+logits = model.predict(input_tensor, return_logits=True)  # (1, num_classes, H, W)
 probabilities = torch.softmax(logits, dim=1)[0].cpu().numpy()  # (C, H, W)
 ```
 

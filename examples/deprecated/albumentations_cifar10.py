@@ -1,11 +1,21 @@
-"""Train on CIFAR-10 using albumentations transforms (OpenCV backend).
+"""[DEPRECATED] Train on CIFAR-10 using albumentations transforms (OpenCV backend).
 
-This example demonstrates:
-- Using TransformConfig for unified transform configuration
-- Discovering available presets with list_transform_presets()
-- Built-in dataset support with albumentations
-- MetricManager for metric configuration
+.. deprecated::
+    This script is deprecated and superseded by ``TransformConfig(backend="albumentations", image_backend=...)``
+    demonstrated in ``examples/getting_started/classify_cifar10.py`` and
+    ``examples/data_training/preset_manager.py``.
 """
+
+import warnings
+
+warnings.warn(
+    "examples/deprecated/albumentations_cifar10.py is deprecated; "
+    "use TransformConfig(backend='albumentations', image_backend=...) in "
+    "examples/getting_started/classify_cifar10.py or "
+    "examples/data_training/preset_manager.py instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 from autotimm import (
     AutoTrainer,

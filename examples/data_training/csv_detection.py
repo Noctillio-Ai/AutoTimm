@@ -1,10 +1,11 @@
 """Train an object detector using CSV-based data loading.
 
 This example demonstrates:
-- Using DetectionDataModule with train_csv for object detection
-- CSV format with one row per bounding box (multiple rows per image)
+- Using ``DetectionDataModule`` with ``train_csv`` / ``val_csv``
+- Rectangular ``image_size=(384, 512)`` (``int | tuple[int, int]``) and ``image_backend``
 - Auto-detection of class names from CSV
-- Custom bbox column names
+- One-line detection metrics via ``metrics="default"`` and ``compile_model="auto"``
+- Model inspection via ``model.summary()`` and direct raw-image ``model.predict()``
 
 Usage:
     python examples/data_training/csv_detection.py
@@ -21,7 +22,6 @@ from PIL import Image
 from autotimm import (
     AutoTrainer,
     DetectionDataModule,
-    MetricConfig,
     ObjectDetector,
 )
 
@@ -72,7 +72,6 @@ def main():
     #   img_001.jpg,10,20,100,200,car
     #   img_001.jpg,50,60,150,250,person
     #   img_002.jpg,30,40,120,220,car
-    #   ...
     tmpdir = tempfile.mkdtemp()
     train_csv, val_csv, image_dir = create_demo_dataset(tmpdir)
 
@@ -80,9 +79,10 @@ def main():
         train_csv=train_csv,
         val_csv=val_csv,
         image_dir=image_dir,
-        image_size=640,
+        image_size=(384, 512),  # Supports int or rectangular (height, width) tuple
         batch_size=8,
         num_workers=0,
+        image_backend="opencv",  # Options: "auto", "pil", "opencv"
     )
     data.setup("fit")
 
@@ -92,31 +92,20 @@ def main():
     print(f"Val images: {len(data.val_dataset)}")
 
     # ------------------------------------------------------------------
-    # 2. Define metrics
-    # ------------------------------------------------------------------
-    metric_configs = [
-        MetricConfig(
-            name="mAP",
-            backend="torchmetrics",
-            metric_class="MeanAveragePrecision",
-            params={"box_format": "xyxy", "iou_type": "bbox"},
-            stages=["val"],
-            prog_bar=True,
-        ),
-    ]
-
-    # ------------------------------------------------------------------
-    # 3. Create model
+    # 2. Create model (supports 5-stage and 4-stage timm backbones)
     # ------------------------------------------------------------------
     model = ObjectDetector(
-        backbone="resnet18",
+        backbone="resnet18",  # Or 4-stage backbones like "convnext_tiny"
         num_classes=data.num_classes,
-        metrics=metric_configs,
+        metrics="default",  # Automatically logs val/map, val/map_50, ...
         lr=1e-4,
+        compile_model="auto",
     )
 
+    print(model.summary(input_size=(384, 512))["formatted"])
+
     # ------------------------------------------------------------------
-    # 4. Train
+    # 3. Train
     # ------------------------------------------------------------------
     trainer = AutoTrainer(
         max_epochs=3,
@@ -126,11 +115,12 @@ def main():
 
     trainer.fit(model, datamodule=data)
 
-    print("\nTraining complete!")
-    print(
-        "In production, replace the synthetic dataset with your own CSV "
-        "and image directory."
-    )
+    # ------------------------------------------------------------------
+    # 4. Direct raw-image inference from a file path
+    # ------------------------------------------------------------------
+    sample_image = os.path.join(image_dir, "val_0000.jpg")
+    detections = model.predict(sample_image)
+    print(f"\nDetected {len(detections[0]['boxes'])} boxes on {sample_image}")
 
 
 if __name__ == "__main__":

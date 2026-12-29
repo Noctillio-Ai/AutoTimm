@@ -5,6 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from autotimm.data._image_io import (
+    normalize_image_size,
+    validate_image_backend,
+)
+
 
 @dataclass
 class TransformConfig:
@@ -24,8 +29,12 @@ class TransformConfig:
             - ``"light"``: Light augmentation (minimal transforms)
         backend: Transform backend to use. Either ``"torchvision"`` (PIL-based)
             or ``"albumentations"`` (OpenCV-based).
-        image_size: Target image size (square). This is used for both training
-            (random resized crop) and evaluation (resize + center crop).
+        image_backend: Image decoding backend to use: ``"auto"`` (default,
+            resolves to ``"opencv"`` for Albumentations and ``"pil"`` for
+            torchvision), ``"pil"``, or ``"opencv"``.
+        image_size: Target image size as an ``int`` (square) or ``(height, width)``
+            tuple. This is used for both training (random resized crop) and
+            evaluation (resize + center crop).
         use_timm_config: If True, get mean/std/input_size from the timm model's
             data config. This ensures the model receives inputs normalized
             with the same statistics it was pretrained with.
@@ -71,7 +80,8 @@ class TransformConfig:
     # General transform options
     preset: str = "default"
     backend: Literal["torchvision", "albumentations"] = "torchvision"
-    image_size: int = 224
+    image_backend: Literal["auto", "pil", "opencv"] = "auto"
+    image_size: int | tuple[int, int] = 224
     use_timm_config: bool = True
     mean: tuple[float, float, float] | None = None
     std: tuple[float, float, float] | None = None
@@ -98,8 +108,11 @@ class TransformConfig:
                 f"Invalid backend '{self.backend}'. Choose from: {valid_backends}"
             )
 
-        if self.image_size <= 0:
-            raise ValueError(f"image_size must be positive, got {self.image_size}")
+        self.image_backend = validate_image_backend(self.image_backend)
+
+        h, w = normalize_image_size(self.image_size)
+        if not isinstance(self.image_size, int):
+            self.image_size = (h, w)
 
         if self.crop_pct is not None and not 0.0 < self.crop_pct <= 1.0:
             raise ValueError(f"crop_pct must be in (0, 1], got {self.crop_pct}")

@@ -109,7 +109,8 @@ config = TransformConfig()
 config = TransformConfig(
     preset="randaugment",
     backend="torchvision",
-    image_size=384,
+    image_backend="auto",     # "auto", "pil", or "opencv"
+    image_size=(384, 512),    # Square int or rectangular (height, width)
     use_timm_config=True,
 )
 ```
@@ -118,14 +119,15 @@ config = TransformConfig(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `preset` | str | "default" | Augmentation preset name |
-| `backend` | str | "torchvision" | Transform backend ("torchvision" or "albumentations") |
-| `image_size` | int | 224 | Target image size (square) |
-| `use_timm_config` | bool | True | Use model's pretrained normalization |
-| `mean` | tuple | None | Override normalization mean |
-| `std` | tuple | None | Override normalization std |
-| `interpolation` | str | "bicubic" | Resize interpolation mode |
-| `crop_pct` | float | 0.875 | Center crop percentage for eval |
+| `preset` | str | `"default"` | Augmentation preset name |
+| `backend` | str | `"torchvision"` | Transform backend (`"torchvision"` or `"albumentations"`). For detection, semantic segmentation, and instance segmentation, `"torchvision"` automatically routes to Albumentations (without center-cropping eval images) |
+| `image_backend` | str | `"auto"` | Image decoding backend (`"auto"`, `"pil"`, or `"opencv"`). Inherited by DataModules when their `image_backend="auto"` |
+| `image_size` | `int \| tuple[int, int]` | `224` | Target image size as square `int` or rectangular `(height, width)` tuple |
+| `use_timm_config` | bool | `True` | Use model's pretrained normalization |
+| `mean` | tuple \| None | `None` | Override normalization mean |
+| `std` | tuple \| None | `None` | Override normalization std |
+| `interpolation` | str \| None | `None` | Resize interpolation mode (from timm config when `None` and `use_timm_config=True`, else `"bicubic"`) |
+| `crop_pct` | float \| None | `None` | Center crop percentage for classification eval (from timm config when `None` and `use_timm_config=True`, else `0.875`) |
 
 #### Detection-Specific Parameters
 
@@ -139,7 +141,7 @@ config = TransformConfig(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `ignore_index` | int | 255 | Label index to ignore in masks |
+| `ignore_index` | int | `255` | Label index to ignore in masks (propagated to `PadIfNeeded` / `Affine` `fill_mask` for semantic segmentation) |
 
 #### RandAugment Parameters
 
@@ -562,14 +564,36 @@ config = resolve_backbone_data_config(
 
 **Best for:** Object detection, segmentation, advanced augmentation
 
-### Switching Backends
+### Switching Backends & Image Decoding (`image_backend`)
+
+`backend` selects the **transform library** (`"torchvision"` or `"albumentations"`), while `image_backend` selects the **RGB image decoder** (`"auto"`, `"pil"`, or `"opencv"`):
+
+- **`image_backend="auto"`** *(default)*: uses `"pil"` with `backend="torchvision"` and `"opencv"` with `backend="albumentations"` (and `"opencv"` for detection/segmentation/instance datasets).
+- **`image_backend="pil"`**: decodes RGB images with `PIL.Image.open(...).convert("RGB")` — works with **both** torchvision and albumentations across all 5 vision tasks.
+- **`image_backend="opencv"`**: decodes RGB images with `cv2.imread` + `BGR2RGB` — works with **both** torchvision and albumentations across all 5 vision tasks.
+- Semantic segmentation masks always decode via PIL so palettized PNG masks (e.g. Pascal VOC) preserve exact class IDs.
+
+When a `TransformConfig` is passed to a DataModule (with or without `backbone`), AutoTimm automatically keeps overlapping settings synchronized and prevents silent conflicts:
+
+- **`backend` & custom transforms**: `ImageDataModule` and `MultiLabelImageDataModule` synchronize `transform_backend` to `transform_config.backend` (and auto-align `transform_backend` when a custom `albumentations.Compose` or `torchvision.transforms` pipeline is supplied).
+- **`image_backend`**: All five DataModules inherit `transform_config.image_backend` when their own `image_backend="auto"`. PIL decoding applies EXIF orientation normalization (`ImageOps.exif_transpose`) to match OpenCV.
+- **`image_size`, `ignore_index`, `min_bbox_area` / `min_area`**: When only one side overrides the default, the other side adopts it automatically; when both sides explicitly set different non-default values, AutoTimm emits a `UserWarning` and uses the authoritative value (`TransformConfig.image_size` for image size; the DataModule value for `ignore_index` / `min_bbox_area` / `min_area`).
+- **Task routing & rectangular sizes**: For detection, semantic segmentation, and instance segmentation, a `TransformConfig` with default `backend="torchvision"` warns and automatically routes to Albumentations (skipping evaluation center-cropping so boxes and masks retain full spatial extent). Rectangular `image_size=(H, W)` tuples are preserved across all presets (including segmentation `"strong"`, which automatically skips `RandomRotate90` when `H != W` so batch collation never fails).
 
 ```python
-# Torchvision (default)
-config = TransformConfig(backend="torchvision")
+# Torchvision transforms with explicit OpenCV decoding
+config = TransformConfig(
+    backend="torchvision",
+    image_backend="opencv",
+    image_size=(384, 512),  # Rectangular (height, width)
+)
 
-# Albumentations
-config = TransformConfig(backend="albumentations")
+# Albumentations transforms with explicit PIL decoding
+config = TransformConfig(
+    backend="albumentations",
+    image_backend="pil",
+    preset="strong",
+)
 ```
 
 ---

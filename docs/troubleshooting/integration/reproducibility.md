@@ -83,13 +83,22 @@ model = ImageClassifier(
 
 **Solution:**
 
+Calling `seed_everything(seed, deterministic=False)` (or constructing a model/trainer with `deterministic=False`) explicitly calls `torch.use_deterministic_algorithms(False)` and re-enables cuDNN benchmarking, cleanly resetting any earlier `deterministic=True` state. `AutoTrainer(deterministic=...)` also forwards `deterministic` directly to PyTorch Lightning's `Trainer`:
+
 ```python
+from autotimm import AutoTrainer, ImageClassifier, seed_everything
+
+# Reset deterministic mode cleanly if previously enabled
+seed_everything(42, deterministic=False)
+
 # Disable for faster (but less reproducible) training
 model = ImageClassifier(
     backbone="resnet50",
+    num_classes=10,
     seed=42,
     deterministic=False,  # Faster
 )
+trainer = AutoTrainer(max_epochs=10, seed=42, deterministic=False)
 ```
 
 ## Related Issues

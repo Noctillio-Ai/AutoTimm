@@ -855,6 +855,8 @@ class ModelEMA(pl.Callback):
 
 ### Usage with AutoTrainer
 
+`AutoTrainer(callbacks=...)` accepts either a single `pl.Callback` or a list of callbacks (without mutating the list you pass):
+
 ```python
 from autotimm import AutoTrainer
 
@@ -876,16 +878,17 @@ trainer.fit(model, datamodule=data)
 
 ### torch.compile (PyTorch 2.0+)
 
-**Enabled by default** in all AutoTimm tasks for automatic optimization:
+**Enabled by default** (`compile_model=True`) in all AutoTimm tasks for automatic optimization. You can also pass `compile_model="auto"` to compile when supported and silently skip on unsupported platforms (MPS/Windows) or compile errors:
 
 ```python
 from autotimm import ImageClassifier, MetricConfig
 
-# Default: torch.compile enabled
+# Default: torch.compile enabled (or use compile_model="auto")
 model = ImageClassifier(
     backbone="resnet50",
     num_classes=10,
     metrics=metrics,
+    compile_model="auto",
 )
 ```
 
@@ -930,14 +933,15 @@ model = ImageClassifier(
 **Notes:**
 
 - First run will be slower due to compilation
-- Falls back gracefully on PyTorch < 2.0
+- Falls back gracefully on PyTorch < 2.0 and automatically skips on MPS/Windows
+- `_orig_mod.` prefixes are automatically stripped on checkpoint save and adapted on load, and unwrapped during ONNX/TorchScript export
 - Compatible with all custom heads and modifications
 
 ---
 
 ### Reproducibility
 
-**Automatic seeding enabled by default** for reproducible experiments:
+Seeding is opt-in (`seed=None` by default). `AutoTrainer(deterministic=...)` forwards `deterministic` directly to `pl.Trainer`, and `seed_everything(..., deterministic=False)` explicitly calls `torch.use_deterministic_algorithms(False)` to clear any previous deterministic state:
 
 ```python
 from autotimm import ImageClassifier, AutoTrainer, seed_everything

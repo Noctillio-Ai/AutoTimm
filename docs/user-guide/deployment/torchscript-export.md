@@ -19,13 +19,15 @@ TorchScript allows you to:
 
 ### Basic Export
 
+`export_to_torchscript()` automatically unwraps `torch.compile` (`_orig_mod`) wrappers and embeds self-describing metadata in `_extra_files["autotimm_metadata.json"]`:
+
 ```python
 import autotimm as at  # recommended alias
-from autotimm import ImageClassifier, export_to_torchscript
+from autotimm import ImageClassifier, export_to_torchscript, load_export_metadata
 import torch
 
-# Load trained model
-model = ImageClassifier.load_from_checkpoint("model.ckpt", compile_model=False)
+# Load trained model (no manual compile_model=False required)
+model = ImageClassifier.load_from_checkpoint("model.ckpt")
 
 # Export to TorchScript
 example_input = torch.randn(1, 3, 224, 224)
@@ -34,6 +36,9 @@ export_to_torchscript(
     "model.pt",
     example_input=example_input
 )
+
+# Read back embedded metadata (class_names, image_size, data_config, etc.)
+meta = load_export_metadata("model.pt")
 ```
 
 ### Convenience Method
@@ -62,17 +67,17 @@ with torch.inference_mode():
 
 ## CLI Export
 
-Export from the command line without writing Python code:
+Export from the command line using `autotimm export-jit` (or `python -m autotimm.export.export_jit`):
 
 ```bash
-python -m autotimm.export.export_jit \
+autotimm export-jit \
     --checkpoint path/to/checkpoint.ckpt \
     --output model.pt \
     --task-class ImageClassifier \
     --input-size 224
 ```
 
-Input size is auto-detected from model hparams when available. See [CLI API Reference](../../api/cli.md) for full details.
+Input size resolution order: explicit `--input-size` flag > checkpoint/YAML hparams > `224`. Explicit `--input-size` is always honored when provided. See [CLI API Reference](../../api/cli.md) for full details.
 
 ## Export Methods
 
@@ -232,9 +237,20 @@ model = load_torchscript("batch_model.pt")
 output = model(torch.randn(16, 3, 224, 224))  # Works!
 ```
 
+## Embedded Export Metadata
+
+Every TorchScript archive exported by AutoTimm embeds JSON metadata in `_extra_files["autotimm_metadata.json"]` (`task_class`, `backbone`/`model_name`, `num_classes`, `class_names`, `image_size`, `data_config`, and `autotimm_version`). Inspect it with `load_export_metadata()`:
+
+```python
+from autotimm import load_export_metadata
+
+meta = load_export_metadata("model.pt")
+print(meta["class_names"], meta["image_size"], meta["data_config"])
+```
+
 ## Validation
 
-Verify exported model matches original:
+Verify exported model matches original (`validate_torchscript_export()` supports classification, segmentation, detection models with multi-level outputs, and GPU models):
 
 ```python
 from autotimm.export import validate_torchscript_export
@@ -272,12 +288,18 @@ model.to_torchscript("classifier.pt")
 
 ### Object Detection
 
+Both FCOS (`detection_arch="fcos"`) and YOLOX-head (`detection_arch="yolox"`) `ObjectDetector` models are supported:
+
 ```python
 from autotimm import ObjectDetector
 
 model = ObjectDetector(backbone="resnet50", num_classes=80)
 example_input = torch.randn(1, 3, 640, 640)
 model.to_torchscript("detector.pt", example_input=example_input)
+
+# YOLOX-head ObjectDetector
+model_yolox = ObjectDetector(backbone="resnet50", num_classes=80, detection_arch="yolox")
+model_yolox.to_torchscript("detector_yolox.pt", example_input=example_input)
 ```
 
 ### Semantic Segmentation
@@ -350,18 +372,9 @@ See [Mobile Deployment Guide](mobile-deployment.md) for iOS and Android examples
 
 ## Optimization Tips
 
-### 1. Disable torch.compile and Seeding
+### 1. Automatic `torch.compile` Unwrapping
 
-For TorchScript export, disable torch.compile and seeding to avoid compatibility issues:
-
-```python
-model = ImageClassifier(
-    backbone="resnet50",
-    num_classes=10,
-    compile_model=False,  # Disable for TorchScript export
-    seed=None,            # Disable seeding for TorchScript compatibility
-)
-```
+AutoTimm's `export_to_torchscript()` and `model.to_torchscript()` automatically unwrap `torch.compile` (`_orig_mod`) wrappers during export, so compiled models can be exported directly without recreating them with `compile_model=False`. If you trace manually with raw `torch.jit.trace()`, disable `compile_model=False` first.
 
 ### 2. Use eval() Mode
 

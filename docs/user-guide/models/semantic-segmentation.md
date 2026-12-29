@@ -47,17 +47,20 @@ metrics = [
     ),
 ]
 
-# Model
+# Model (pass metrics="default" for automatic multiclass JaccardIndex / mIoU)
 model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=19,
     head_type="deeplabv3plus",  # or "fcn"
-    loss_type="combined",        # CE + Dice
+    loss_fn="combined",          # CE + Dice loss from registry
     dice_weight=1.0,
-    metrics=metrics,
+    metrics="default",           # or pass the explicit `metrics` list above
 )
 
-# Train
+# Inspect parameters & shapes before training
+print(model.summary(input_size=512)["formatted"])
+
+# Train (class_names, image_size, and data_config are auto-embedded into hparams)
 trainer = AutoTrainer(max_epochs=100)
 trainer.fit(model, datamodule=data)
 ```
@@ -105,6 +108,11 @@ model = SemanticSegmentor(
 
 ## Loss Functions
 
+Select built-in losses via `loss_fn` using loss registry names/aliases (`"ce"`, `"combined"`, `"dice"`, `"tversky"`, `"focal_pixelwise"`) or pass a custom `nn.Module` directly. When using registry names/aliases like `"combined"` or `"ce"`, `num_classes`, `ce_weight`, `dice_weight`, `ignore_index`, and `class_weights` are automatically forwarded to the underlying loss.
+
+> [!NOTE]
+> The legacy `loss_type` parameter is retained for backward compatibility, but `loss_fn` is the recommended API. Passing both `loss_fn` and a non-default `loss_type` emits a `UserWarning` and uses `loss_fn`.
+
 ### Cross-Entropy
 
 Standard pixel-wise classification loss.
@@ -113,8 +121,8 @@ Standard pixel-wise classification loss.
 model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=19,
-    loss_type="ce",
-    ignore_index=255,  # Ignore unlabeled pixels
+    loss_fn="ce",        # alias for "cross_entropy"
+    ignore_index=255,    # Ignore unlabeled pixels
 )
 ```
 
@@ -126,7 +134,7 @@ Overlap-based loss that handles class imbalance well.
 model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=19,
-    loss_type="dice",
+    loss_fn="dice",
 )
 ```
 
@@ -140,9 +148,10 @@ Best of both worlds: CE for pixel-wise accuracy + Dice for overlap.
 model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=19,
-    loss_type="combined",
+    loss_fn="combined",  # alias for "combined_segmentation"
     ce_weight=1.0,
     dice_weight=1.0,
+    class_weights=class_weights,  # optional per-class tensor
 )
 ```
 
@@ -154,22 +163,27 @@ Handles severe class imbalance by down-weighting easy examples.
 model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=19,
-    loss_type="focal",
+    loss_fn="focal_pixelwise",
 )
 ```
 
 ### Tversky Loss
 
-Generalization of Dice with separate control over false positives and false negatives.
+Generalization of Dice with separate control over false positives and false negatives. Pass `"tversky"` from the registry or instantiate `TverskyLoss` directly via `loss_fn`:
 
 ```python
+from autotimm import SemanticSegmentor
 from autotimm.loss import TverskyLoss
 
-# Use directly (not via loss_type parameter)
-loss_fn = TverskyLoss(
+model = SemanticSegmentor(
+    backbone="resnet50",
     num_classes=19,
-    alpha=0.3,  # Weight for false positives
-    beta=0.7,   # Weight for false negatives
+    loss_fn=TverskyLoss(
+        num_classes=19,
+        alpha=0.3,  # Weight for false positives
+        beta=0.7,   # Weight for false negatives
+        ignore_index=255,
+    ),
 )
 ```
 
@@ -352,48 +366,35 @@ MetricConfig(
 
 ### Predict on Images
 
+`model.predict()` accepts a `PIL.Image`, `np.ndarray`, `str` / `Path`, `torch.Tensor`, or a list directly. It automatically upsamples logits/masks back to the input spatial resolution and runs in temporary eval + inference mode without altering `model.training`:
+
 ```python
-import torch
-from PIL import Image
-from torchvision import transforms
+from autotimm import SemanticSegmentor
 
-# Load model
-model = SemanticSegmentor.load_from_checkpoint("best_model.ckpt", compile_model=False)
-model.eval()
+# Load model (compiled checkpoints load cleanly without compile_model=False)
+model = SemanticSegmentor.load_from_checkpoint("best_model.ckpt")
 
-# Load and preprocess image
-image = Image.open("test.jpg")
-transform = transforms.Compose([
-    transforms.Resize((512, 512)),
-    transforms.ToTensor(),
-    transforms.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
-])
-image_tensor = transform(image).unsqueeze(0)
-
-# Predict
-with torch.inference_mode():
-    predictions = model.predict(image_tensor)
-
-# predictions shape: [1, H, W] with class indices
+# Direct prediction from an image path, PIL Image, numpy array, or tensor
+predictions = model.predict("test.jpg")
+# predictions shape: [1, H, W] with class indices at input resolution
 ```
 
 ### Batch Prediction
 
 ```python
-images = torch.randn(4, 3, 512, 512)  # Batch of 4 images
-
-with torch.inference_mode():
-    predictions = model.predict(images)
-    # Shape: [4, H, W]
+# List of image paths/PIL images or a batched tensor [B, 3, H, W]
+predictions = model.predict(["img1.jpg", "img2.jpg"])
+# Shape: [2, H, W]
 ```
 
 ### Get Probabilities
 
 ```python
-with torch.inference_mode():
-    logits = model.predict(images, return_logits=True)
-    probs = torch.softmax(logits, dim=1)
-    # Shape: [B, num_classes, H, W]
+import torch
+
+logits = model.predict("test.jpg", return_logits=True)
+probs = torch.softmax(logits, dim=1)
+# Shape: [1, num_classes, H, W] (upsampled to input resolution)
 ```
 
 ## Advanced Options
@@ -409,17 +410,25 @@ model = SemanticSegmentor(
 )
 ```
 
-### Custom Optimizer
+### Custom Optimizer & Fine-Tuning Options
+
+`SemanticSegmentor` supports all PyTorch & timm optimizers/schedulers, custom classes/callables/dicts, differential learning rates (`backbone_lr_mult`), layer-wise LR decay (`layer_decay`), linear warmup (`warmup_epochs`, `warmup_start_factor`), and `GradualUnfreezeCallback`:
 
 ```python
 model = SemanticSegmentor(
-    backbone="resnet50",
+    backbone="swin_tiny_patch4_window7_224",
     num_classes=19,
     optimizer="adamw",
-    lr=1e-4,
-    weight_decay=1e-5,
+    lr=2e-4,
+    weight_decay=0.05,
+    backbone_lr_mult=0.1,
+    layer_decay=0.75,
+    scheduler="cosine",
+    warmup_epochs=3,
 )
 ```
+
+See [Metrics, Optimizers & LR Schedulers](../training/optimizers-schedulers-metrics.md) and [Fine-Tuning & Training Vision Transformers](../guides/transformer-training.md) for complete reference and recipes.
 
 ### Learning Rate Scheduler
 
@@ -436,7 +445,7 @@ model = SemanticSegmentor(
 
 ### Class Weights
 
-For imbalanced datasets:
+For imbalanced datasets, pass `class_weights` directly to `SemanticSegmentor` (works with `loss_fn="ce"` and `loss_fn="combined"`):
 
 ```python
 import torch
@@ -446,21 +455,24 @@ class_weights = torch.tensor([1.0, 2.5, 1.5, ...])  # One per class
 model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=19,
-    loss_type="ce",
-    # Note: Pass via loss initialization, not directly to model
+    loss_fn="combined",
+    ce_weight=1.0,
+    dice_weight=1.0,
+    class_weights=class_weights,
 )
 ```
 
 ### torch.compile (PyTorch 2.0+)
 
-**Enabled by default** for faster training and inference:
+**Enabled by default** (`compile_model=True`) for faster training and inference. Pass `compile_model="auto"` to compile when supported and silently skip on unsupported platforms (MPS/Windows) or compile errors:
 
 ```python
-# Default: torch.compile enabled
+# Default: torch.compile enabled (or use compile_model="auto")
 model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=19,
     head_type="deeplabv3plus",
+    compile_model="auto",
 )
 
 # Disable if needed
@@ -479,6 +491,8 @@ model = SemanticSegmentor(
 ```
 
 **What gets compiled:** Backbone + Segmentation Head
+
+**Portable Checkpoints:** `_orig_mod.` prefixes are automatically stripped on save and adapted on load across compiled and uncompiled models.
 
 See [ImageClassifier](image-classifier.md#performance-optimization) for compile mode details.
 
@@ -578,7 +592,7 @@ model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=19,
     head_type="deeplabv3plus",
-    loss_type="combined",
+    loss_fn="combined",
     ce_weight=1.0,
     dice_weight=1.0,
     ignore_index=255,
@@ -646,4 +660,6 @@ data = SegmentationDataModule(
 
 ## API Reference
 
-See [SemanticSegmentor API](../../api/segmentation.md#semanticsegmentor) for complete parameter documentation.
+- [SemanticSegmentor API](../../api/segmentation.md#semanticsegmentor) — Complete parameter documentation
+- [Metrics, Optimizers & LR Schedulers](../training/optimizers-schedulers-metrics.md) — All built-in and custom metrics, optimizers, and schedulers
+- [Fine-Tuning & Training Vision Transformers](../guides/transformer-training.md) — Transformer fine-tuning with `backbone_lr_mult`, `layer_decay`, `warmup_epochs`, and `GradualUnfreezeCallback`

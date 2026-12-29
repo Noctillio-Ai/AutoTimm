@@ -101,14 +101,17 @@ data = MultiLabelImageDataModule(
     train_csv="train.csv",
     image_dir="./images",
     val_csv="val.csv",
-    image_size=224,
+    image_size=224,       # Square int or rectangular (height, width), e.g. (384, 512)
     batch_size=32,
+    image_backend="auto", # "auto", "pil", or "opencv"
 )
 data.setup("fit")
 print(f"Num labels: {data.num_labels}")       # 4
 print(f"Label names: {data.label_names}")      # ['cat', 'dog', 'outdoor', 'indoor']
 print(f"Train samples: {len(data.train_dataset)}")
 ```
+
+`label_names` resolved from `train_csv` are automatically propagated to `val_csv` and `test_csv` (including during standalone `setup("validate")` and `setup("test")` calls) so label column ordering always stays aligned across splits.
 
 ---
 
@@ -141,7 +144,7 @@ data = MultiLabelImageDataModule(
 
 ---
 
-## Transform Backends
+## Transform & Image Decoding Backends
 
 ### Torchvision (Default)
 
@@ -162,6 +165,29 @@ data = MultiLabelImageDataModule(
     image_dir="./images",
     transform_backend="albumentations",
     augmentation_preset="strong",
+)
+```
+
+### Explicit `image_backend` (`"auto"` / `"pil"` / `"opencv"`)
+
+By default (`image_backend="auto"`), `"pil"` is used with `transform_backend="torchvision"` and `"opencv"` is used with `transform_backend="albumentations"` (or inherited from `transform_config.image_backend`). You can override RGB image decoding explicitly in either direction:
+
+```python
+# OpenCV decoding with torchvision transforms
+data_cv2 = MultiLabelImageDataModule(
+    train_csv="train.csv",
+    image_dir="./images",
+    transform_backend="torchvision",
+    image_backend="opencv",
+    image_size=(384, 512),  # Rectangular (height, width)
+)
+
+# PIL decoding with Albumentations transforms
+data_pil = MultiLabelImageDataModule(
+    train_csv="train.csv",
+    image_dir="./images",
+    transform_backend="albumentations",
+    image_backend="pil",
 )
 ```
 
@@ -214,7 +240,7 @@ MultiLabelImageDataModule(
     test_csv=None,                  # Optional test CSV
     label_columns=None,             # Label column names (auto-detected)
     image_column=None,              # Image column name (first column)
-    image_size=224,                 # Target image size
+    image_size=224,                 # Target image size: int or (height, width) tuple
     batch_size=32,                  # Batch size
     num_workers=4,                  # Data loading workers
     val_split=0.1,                  # Validation split fraction
@@ -222,6 +248,7 @@ MultiLabelImageDataModule(
     eval_transforms=None,           # Custom eval transforms
     augmentation_preset=None,       # Preset name
     transform_backend="torchvision",  # "torchvision" or "albumentations"
+    image_backend="auto",           # "auto", "pil", or "opencv"
     transform_config=None,          # TransformConfig for model normalization
     backbone=None,                  # Backbone for model-specific normalization
     pin_memory=True,                # Pin memory for GPU

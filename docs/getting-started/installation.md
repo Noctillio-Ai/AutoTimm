@@ -31,18 +31,26 @@ This installs the core package with **all** vision task dependencies:
 - `numpy>=1.23`
 - `albumentations>=1.3` *(included by default)*
 - `opencv-python-headless>=4.8` *(included by default)*
-- `pycocotools>=2.0` *(included by default)*
 - `huggingface_hub>=0.20`
 - `transformers>=4.30` *(included by default)*
 - `matplotlib>=3.7` *(included by default)*
 - `watermark>=2.3`
 - `loguru>=0.7`
+- `jsonargparse[signatures]>=4.27`
 - `plotly>=5.0`
 
-!!! note "All tasks supported out of the box"
-    The core installation now includes everything needed for classification, detection, segmentation, and instance segmentation tasks. No additional extras needed!
+!!! note "All core transforms and vision tasks included"
+    The core installation includes Albumentations, OpenCV, PIL/torchvision, and the unified `autotimm` CLI out of the box—no separate `albumentations` extra is required. AutoTimm also ships with a PEP 561 `py.typed` marker for full IDE autocomplete and static type checking.
 
 ### Optional Dependencies
+
+#### COCO Instance Segmentation
+
+```bash
+pip install autotimm[coco]
+```
+
+Installs `pycocotools>=2.0` (required for COCO-format instance segmentation; CSV instance segmentation does not require `pycocotools`).
 
 #### Logger Backends
 
@@ -69,7 +77,7 @@ pip install autotimm[onnx]
 pip install autotimm[all]
 ```
 
-Includes all optional dependencies: tensorboard, mlflow, wandb, and onnx.
+Includes all optional dependencies: tensorboard, mlflow, wandb, coco (`pycocotools`), and onnx (`onnx`, `onnxruntime`, `onnxscript`).
 
 ## Development Installation
 

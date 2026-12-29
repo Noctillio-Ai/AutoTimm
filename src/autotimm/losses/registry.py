@@ -100,13 +100,14 @@ class LossRegistry:
             >>> registry = LossRegistry()
             >>> registry.register_loss("my_loss", MyLossClass, alias="ml")
         """
-        if not issubclass(loss_class, nn.Module):
+        if not isinstance(loss_class, type) or not issubclass(loss_class, nn.Module):
             raise ValueError(
                 f"loss_class must be a subclass of nn.Module, got {loss_class}"
             )
 
         self._registry[name] = loss_class
-        if alias:
+        self._aliases.pop(name, None)
+        if alias and alias != name:
             self._aliases[alias] = name
 
     def get_loss(

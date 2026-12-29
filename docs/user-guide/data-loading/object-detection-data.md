@@ -71,9 +71,42 @@ from autotimm import DetectionDataModule
 
 data = DetectionDataModule(
     data_dir="./coco",
-    image_size=640,         # Standard COCO size
+    image_size=640,         # Square int or rectangular (height, width), e.g. (480, 640)
     batch_size=16,
     num_workers=4,
+    image_backend="auto",   # "auto" (uses "opencv"), "pil", or "opencv"
+)
+```
+
+### Image Decoding Backend & Rectangular Sizes
+
+`DetectionDataModule` (and `COCODetectionDataset` / `CSVDetectionDataset`) supports:
+
+- **`image_backend`**:
+  - `"auto"` *(default)*: decodes RGB images with OpenCV (`cv2.imread` + `BGR2RGB`), or inherits `transform_config.image_backend` when `transform_config` is passed.
+  - `"pil"`: decodes RGB images with `PIL.Image.open(...).convert("RGB")` before passing RGB numpy arrays to Albumentations.
+  - `"opencv"`: decodes RGB images with `cv2.imread` + `BGR2RGB`.
+- **Rectangular `image_size`**: pass `(height, width)` such as `image_size=(480, 640)` — `LongestMaxSize` and `PadIfNeeded` resize and letterbox cleanly to exact `(H, W)` dimensions.
+- **`TransformConfig` auto-routing**: passing `TransformConfig(image_size=(480, 640))` (even with its default `backend="torchvision"`) automatically routes detection transforms to Albumentations with bbox support and preserves the full spatial extent during evaluation (no center-cropping).
+- **Consistent stages**: `setup("fit")`, `setup("validate")`, `setup("test")`, and `setup(None)` work consistently in both COCO and CSV modes.
+
+```python
+from autotimm import DetectionDataModule, TransformConfig
+
+# Decode with PIL and train at rectangular (height, width) resolution
+data = DetectionDataModule(
+    data_dir="./coco",
+    image_size=(480, 640),
+    image_backend="pil",
+    batch_size=16,
+)
+
+# Or share via TransformConfig
+cfg = TransformConfig(image_size=(480, 640), image_backend="pil")
+data = DetectionDataModule(
+    data_dir="./coco",
+    transform_config=cfg,
+    backbone="resnet50",
 )
 ```
 
@@ -259,12 +292,15 @@ data = DetectionDataModule(
 ```python
 DetectionDataModule(
     data_dir="./coco",           # COCO dataset root directory
-    image_size=640,              # Target image size (square)
+    image_size=640,              # Target image size: int or (height, width) tuple
     batch_size=16,               # Batch size
     num_workers=4,               # Data loading workers
     train_transforms=None,       # Custom albumentations transforms for training
     eval_transforms=None,        # Custom albumentations transforms for eval
-    augmentation_preset=None,    # "default" or "strong"
+    augmentation_preset="default",  # "default" or "strong"
+    image_backend="auto",        # "auto" (opencv), "pil", or "opencv"
+    transform_config=None,       # Unified TransformConfig (auto-routes to albumentations)
+    backbone=None,               # Backbone name or module for timm normalization
     class_ids=None,              # List of class IDs to filter (None = all)
     min_bbox_area=0.0,           # Minimum bounding box area in pixels
     pin_memory=True,             # Pin memory for GPU transfer

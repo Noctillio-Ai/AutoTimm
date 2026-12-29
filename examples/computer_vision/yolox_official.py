@@ -1,28 +1,25 @@
 """Official YOLOX Object Detection Training Example.
 
-This example demonstrates using the official YOLOX models with official training settings:
-- CSPDarknet backbone + YOLOXPAFPN neck
-- SGD optimizer with momentum=0.9, nesterov=True
-- Learning rate warmup (5 epochs) + cosine decay
-- No augmentation for last 15 epochs
+This example demonstrates training official YOLOX models with pretrained
+CSPDarknet + YOLOXPAFPN weights and official YOLOX training settings:
+- Official pretrained weights via ``pretrained=True`` (available for
+  ``yolox-tiny``, ``yolox-s``, ``yolox-m``, ``yolox-l``, ``yolox-x``)
+- One-line default COCO mAP metrics via ``metrics="default"``
+- SGD optimizer with YOLOX warmup + cosine decay scheduler
+- Portable compilation (``compile_model="auto"``), ``model.summary()``, and
+  direct raw-image ``model.predict()``
 
 YOLOX variants available:
-- yolox-nano: Smallest, fastest
-- yolox-tiny: Small and fast
-- yolox-s: Small (default)
-- yolox-m: Medium
-- yolox-l: Large
-- yolox-x: Extra large
+- ``yolox-nano``: 0.9M params (416x416, train from scratch)
+- ``yolox-tiny``: 5.1M params (416x416, pretrained supported)
+- ``yolox-s``:    9.0M params (640x640, default, pretrained supported)
+- ``yolox-m``:    25.3M params (640x640, pretrained supported)
+- ``yolox-l``:    54.2M params (640x640, pretrained supported)
+- ``yolox-x``:    99.1M params (640x640, pretrained supported)
 
-Official YOLOX training settings:
-- Base LR: 0.01 (for batch size 64, scale linearly for other batch sizes)
-- Weight decay: 5e-4
-- Total epochs: 300
-- Warmup epochs: 5
-- No augmentation epochs: 15
-- Regression loss weight: 5.0
-
-For more details, see: https://github.com/Megvii-BaseDetection/YOLOX
+Usage:
+    python examples/computer_vision/yolox_official.py --model-name yolox-s
+    python examples/computer_vision/yolox_official.py --model-name yolox-s --fast-dev-run
 """
 
 import argparse
@@ -47,6 +44,11 @@ def main():
         help="YOLOX model variant",
     )
     parser.add_argument(
+        "--no-pretrained",
+        action="store_true",
+        help="Train backbone/neck from scratch instead of loading official COCO weights",
+    )
+    parser.add_argument(
         "--data-dir",
         type=str,
         default="./data/coco",
@@ -56,7 +58,7 @@ def main():
         "--image-size",
         type=int,
         default=640,
-        help="Input image size",
+        help="Input image size (int or (H, W) tuple supported in code)",
     )
     parser.add_argument(
         "--batch-size",
@@ -113,41 +115,54 @@ def main():
     )
     args = parser.parse_args()
 
-    # Create official YOLOX model with official training settings
+    # Official pretrained weights are available for all variants except yolox-nano.
+    use_pretrained = (not args.no_pretrained) and (args.model_name != "yolox-nano")
+
+    # 1. Create official YOLOX model
     model = YOLOXDetector(
         model_name=args.model_name,
         num_classes=args.num_classes,
+        pretrained=use_pretrained,
+        metrics="default",
         lr=args.lr,
         weight_decay=args.weight_decay,
-        optimizer="sgd",  # YOLOX official uses SGD
-        scheduler="yolox",  # YOLOX scheduler with warmup + cosine decay
+        optimizer="sgd",
+        scheduler="yolox",
         total_epochs=args.max_epochs,
         warmup_epochs=args.warmup_epochs,
         no_aug_epochs=args.no_aug_epochs,
         reg_loss_weight=args.reg_loss_weight,
+        compile_model="auto",
     )
 
-    # Data module
+    print(model.summary(input_size=args.image_size)["formatted"])
+
+    # 2. Data module (image_size also supports rectangular tuples like (384, 512))
     datamodule = DetectionDataModule(
         data_dir=args.data_dir,
         image_size=args.image_size,
         batch_size=args.batch_size,
         num_workers=4,
+        image_backend="auto",  # Options: "auto", "pil", "opencv"
     )
 
-    # Trainer
+    # 3. Trainer (default checkpoint monitor for YOLOXDetector is val/map max)
     trainer = AutoTrainer(
         max_epochs=args.max_epochs,
         precision="16-mixed",
+        checkpoint_monitor="val/map",
+        checkpoint_mode="max",
         fast_dev_run=args.fast_dev_run,
     )
 
-    # Train
     trainer.fit(model, datamodule=datamodule)
 
-    # Test
     if not args.fast_dev_run:
         trainer.test(model, datamodule=datamodule)
+
+    # 4. Direct raw-image inference (accepts file path, PIL Image, ndarray, or tensor)
+    # detections = model.predict("path/to/image.jpg")
+    # print(detections[0]["boxes"], detections[0]["labels"], detections[0]["scores"])
 
 
 if __name__ == "__main__":

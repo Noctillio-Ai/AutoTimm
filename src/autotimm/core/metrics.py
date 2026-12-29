@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import copy
+import inspect
+import itertools
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 import torch
@@ -16,18 +20,71 @@ def _instantiate_metric(
     params: dict[str, Any],
     auto_injected: set[str] | None = None,
 ) -> Any:
-    """Construct ``metric_cls``, dropping auto-injected kwargs if rejected.
+    """Construct ``metric_cls``, selectively dropping rejected auto-injected kwargs.
 
-    ``num_classes`` / ``num_labels`` are injected for convenience, but many
-    metrics (e.g. ``MeanAveragePrecision``) don't accept them.
+    ``num_classes`` / ``num_labels`` are auto-injected for convenience, but
+    concrete metric classes typically accept only one of them (e.g.
+    ``MulticlassAccuracy`` accepts ``num_classes`` and rejects ``num_labels``,
+    ``MultilabelAccuracy`` accepts ``num_labels`` and rejects ``num_classes``)
+    or neither (e.g. ``MeanAveragePrecision``).
+
+    Inspects the metric's constructor signature first to pass only accepted
+    auto-injected keys, and falls back to trying subsets of ``auto_injected``
+    from largest to smallest if instantiation raises ``TypeError``/``ValueError``.
     """
-    try:
+    if not auto_injected:
         return metric_cls(**params)
+
+    auto_keys = [k for k in auto_injected if k in params]
+    if not auto_keys:
+        return metric_cls(**params)
+
+    # Determine the best initial set of auto-injected keys from the signature.
+    # inspect.signature(metric_cls) checks __new__ when overridden (e.g.
+    # torchmetrics.Accuracy, JaccardIndex) and __init__ otherwise.
+    preferred_keep: frozenset[str] = frozenset(auto_keys)
+    try:
+        sig = inspect.signature(metric_cls)
+        explicit_params = {
+            name
+            for name, p in sig.parameters.items()
+            if p.kind
+            in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            )
+        }
+        has_var_keyword = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        if explicit_params or not has_var_keyword:
+            preferred_keep = frozenset(k for k in auto_keys if k in explicit_params)
     except (TypeError, ValueError):
-        if not auto_injected:
-            raise
-        filtered = {k: v for k, v in params.items() if k not in auto_injected}
-        return metric_cls(**filtered)
+        pass
+
+    # Build ordered candidate sets to keep: signature-matched set first, then
+    # all subsets of auto_keys from largest to smallest (deduplicated).
+    candidates: list[frozenset[str]] = [preferred_keep]
+    seen: set[frozenset[str]] = {preferred_keep}
+    for size in range(len(auto_keys), -1, -1):
+        for combo in itertools.combinations(auto_keys, size):
+            keep = frozenset(combo)
+            if keep not in seen:
+                seen.add(keep)
+                candidates.append(keep)
+
+    first_error: Exception | None = None
+    for keep in candidates:
+        dropped = set(auto_keys) - keep
+        candidate_params = {k: v for k, v in params.items() if k not in dropped}
+        try:
+            return metric_cls(**candidate_params)
+        except (TypeError, ValueError) as exc:
+            if first_error is None:
+                first_error = exc
+
+    assert first_error is not None
+    raise first_error
 
 
 @dataclass
@@ -40,10 +97,15 @@ class MetricConfig:
     Parameters:
         name: Unique identifier for this metric (used in logging).
         backend: Metric backend type. One of ``"torchmetrics"`` or ``"custom"``.
-        metric_class: The metric class name (for torchmetrics/custom).
+        metric_class: The metric class name (e.g. ``"Accuracy"`` for
+            torchmetrics, or a dotted path ``"pkg.mod.MyMetric"`` for custom),
+            or—when ``backend="custom"``—a Python class, factory callable, or
+            pre-instantiated ``torch.nn.Module`` / ``torchmetrics.Metric``
+            (deep-copied per stage so train/val/test states stay isolated).
         params: Parameters passed to the metric constructor/function.
+            Defaults to an empty dict.
         stages: List of stages where this metric applies: ``"train"``,
-            ``"val"``, ``"test"``.
+            ``"val"``, ``"test"``. Defaults to ``["val"]``.
         log_on_step: Whether to log on each step.
         log_on_epoch: Whether to log on epoch end.
         prog_bar: Whether to show in progress bar.
@@ -61,9 +123,11 @@ class MetricConfig:
 
     name: str
     backend: str
-    metric_class: str
-    params: dict[str, Any]
-    stages: list[str]
+    metric_class: (
+        str | type[torch.nn.Module] | torch.nn.Module | Callable[..., torch.nn.Module]
+    )
+    params: dict[str, Any] = field(default_factory=dict)
+    stages: list[str] = field(default_factory=lambda: ["val"])
     log_on_step: bool = False
     log_on_epoch: bool = True
     prog_bar: bool = False
@@ -73,7 +137,9 @@ class MetricConfig:
             raise ValueError("name is required")
         if not self.backend:
             raise ValueError("backend is required")
-        if not self.metric_class:
+        if self.metric_class is None or (
+            isinstance(self.metric_class, str) and not self.metric_class
+        ):
             raise ValueError("metric_class is required")
         if not self.stages:
             raise ValueError("stages is required (e.g., ['train', 'val', 'test'])")
@@ -84,6 +150,12 @@ class MetricConfig:
             raise ValueError(
                 f"Unknown backend '{self.backend}'. "
                 f"Valid backends: {', '.join(sorted(valid_backends))}"
+            )
+
+        if self.backend == "torchmetrics" and not isinstance(self.metric_class, str):
+            raise ValueError(
+                "For backend='torchmetrics', metric_class must be a string class name. "
+                "Use backend='custom' to pass a metric class, callable, or instance directly."
             )
 
         valid_stages = {"train", "val", "test"}
@@ -244,6 +316,13 @@ class MetricManager:
         if metric_cls is None:
             metric_cls = getattr(torchmetrics.detection, metric_class, None)
         if metric_cls is None:
+            try:
+                import torchmetrics.segmentation as _tm_segmentation
+
+                metric_cls = getattr(_tm_segmentation, metric_class, None)
+            except ImportError:
+                metric_cls = None
+        if metric_cls is None:
             raise ValueError(
                 f"Unknown torchmetrics metric: {metric_class}. "
                 f"Check torchmetrics documentation for available metrics."
@@ -253,17 +332,29 @@ class MetricManager:
 
     def _create_custom_metric(
         self,
-        metric_class: str,
+        metric_class: (
+            str
+            | type[torch.nn.Module]
+            | torch.nn.Module
+            | Callable[..., torch.nn.Module]
+        ),
         params: dict[str, Any],
         auto_injected: set[str] | None = None,
     ) -> torch.nn.Module:
-        """Create a custom metric from a fully qualified class path."""
+        """Create a custom metric from a dotted path, class, callable, or instance."""
+        if isinstance(metric_class, torch.nn.Module):
+            return copy.deepcopy(metric_class)
+
+        if callable(metric_class):
+            return _instantiate_metric(metric_class, params, auto_injected)
+
         import importlib
 
-        if "." not in metric_class:
+        if not isinstance(metric_class, str) or "." not in metric_class:
             raise ValueError(
                 f"custom metric_class must be a fully qualified path "
-                f"(e.g., 'mypackage.metrics.CustomMetric'), got: {metric_class}"
+                f"(e.g., 'mypackage.metrics.CustomMetric'), a class/callable, "
+                f"or an nn.Module instance, got: {metric_class!r}"
             )
 
         module_path, class_name = metric_class.rsplit(".", 1)

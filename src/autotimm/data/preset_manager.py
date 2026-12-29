@@ -141,7 +141,11 @@ def recommend_backend(
 
     elif task in ("detection", "instance_segmentation"):
         backend = "albumentations"
-        preset = "default"
+        preset = (
+            "strong"
+            if (needs_advanced_augmentation or needs_spatial_transforms)
+            else "default"
+        )
         reasoning_parts.append(
             f"{task.replace('_', ' ').title()} requires bbox/mask-aware transforms. "
             "Albumentations provides built-in support for synchronized transforms."
@@ -150,7 +154,11 @@ def recommend_backend(
 
     elif task == "segmentation":
         backend = "albumentations"
-        preset = "default"
+        preset = (
+            "strong"
+            if (needs_advanced_augmentation or needs_spatial_transforms)
+            else "default"
+        )
         reasoning_parts.append(
             "Segmentation requires mask-aware transforms. "
             "Albumentations handles image-mask synchronization automatically."
@@ -158,9 +166,29 @@ def recommend_backend(
         has_bbox_or_masks = True
 
     # Override based on specific requirements
-    if needs_spatial_transforms and backend == "torchvision":
-        backend = "albumentations"
-        preset = "strong"
+    if needs_advanced_augmentation:
+        if backend == "torchvision":
+            backend = "albumentations"
+            preset = "strong"
+            reasoning_parts.append(
+                "Albumentations provides stronger augmentation options."
+            )
+        elif preset != "strong":
+            preset = "strong"
+            reasoning_parts.append(
+                "Upgraded to the 'strong' preset for advanced augmentations."
+            )
+        elif task in ("detection", "segmentation", "instance_segmentation"):
+            reasoning_parts.append(
+                "Using the 'strong' preset for advanced augmentations."
+            )
+
+    if needs_spatial_transforms:
+        if backend == "torchvision":
+            backend = "albumentations"
+            preset = "strong"
+        elif preset != "strong":
+            preset = "strong"
         reasoning_parts.append(
             "Albumentations excels at spatial transforms (rotation, affine, elastic)."
         )

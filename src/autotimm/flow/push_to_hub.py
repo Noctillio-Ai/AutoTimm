@@ -18,12 +18,234 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
+from typing import Any
+
+import yaml
+
+
+class _TupleSafeLoader(yaml.SafeLoader):
+    """YAML SafeLoader that safely constructs ``!!python/tuple`` nodes."""
+
+
+def _construct_python_tuple(loader: yaml.SafeLoader, node: yaml.SequenceNode) -> tuple:
+    return tuple(loader.construct_sequence(node))
+
+
+_TupleSafeLoader.add_constructor(
+    "tag:yaml.org,2002:python/tuple", _construct_python_tuple
+)
+
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[/\\]")
+_MODEL_ID_PREFIXES = ("hf-hub:", "hf_hub:", "timm/")
+_MODEL_ID_KEYS = {"backbone", "backbone_name", "model_name"}
+
+_CKPT_SENSITIVE_KEYS = {
+    "data_dir",
+    "data_directory",
+    "project_path",
+    "log_dir",
+    "default_root_dir",
+    "output_dir",
+    "root_dir",
+    "save_dir",
+    "resume_from_checkpoint",
+    "ssh_command",
+    "ssh_key",
+}
+
+_HPARAMS_SENSITIVE_KEYS = _CKPT_SENSITIVE_KEYS | {
+    "callbacks",
+    "logger",
+    "profiler",
+}
+
+_TASK_CLASS_BY_TYPE = {
+    "classification": "ImageClassifier",
+    "image classification": "ImageClassifier",
+    "imageclassifier": "ImageClassifier",
+    "object detection": "ObjectDetector",
+    "detection": "ObjectDetector",
+    "objectdetector": "ObjectDetector",
+    "yolox": "YOLOXDetector",
+    "yolox detection": "YOLOXDetector",
+    "yoloxdetector": "YOLOXDetector",
+    "semantic segmentation": "SemanticSegmentor",
+    "segmentation": "SemanticSegmentor",
+    "semanticsegmentor": "SemanticSegmentor",
+    "instance segmentation": "InstanceSegmentor",
+    "instancesegmentor": "InstanceSegmentor",
+}
+
+
+def _resolve_task_class_name(task_type: Any) -> str:
+    """Map a human-readable or class-name *task_type* to an AutoTimm task class."""
+    if not isinstance(task_type, str):
+        return "ImageClassifier"
+    normalized = task_type.strip().lower().replace("_", " ").replace("-", " ")
+    return _TASK_CLASS_BY_TYPE.get(normalized, "ImageClassifier")
+
+
+def _is_local_path(value: str, *, allow_repo_id: bool = False) -> bool:
+    """Return True if *value* looks like a local filesystem path.
+
+    Preserves valid Hugging Face Hub / timm identifiers (e.g. ``hf-hub:...``,
+    ``hf_hub:...``, ``timm/...``, or ``org/model`` repo IDs that do not look
+    like local filesystem paths).
+    """
+    if not value:
+        return False
+    if value.startswith(_MODEL_ID_PREFIXES):
+        return False
+    if value.startswith(("/", "~", "./", "../")):
+        return True
+    if _WINDOWS_DRIVE_RE.match(value) or "\\" in value:
+        return True
+    return bool(
+        not allow_repo_id
+        and ("/" in value or os.sep in value)
+        and os.path.exists(value)
+    )
+
+
+def _sanitize_value(
+    value: Any, sensitive_keys: set[str], *, key: str | None = None
+) -> Any:
+    """Recursively sanitize dicts, lists, and tuples."""
+    if isinstance(value, dict):
+        return _sanitize_hparams(value, sensitive_keys)
+    allow_repo_id = key in _MODEL_ID_KEYS
+    if isinstance(value, list):
+        return [
+            _sanitize_value(item, sensitive_keys)
+            for item in value
+            if not (
+                isinstance(item, str)
+                and _is_local_path(item, allow_repo_id=allow_repo_id)
+            )
+        ]
+    if isinstance(value, tuple):
+        return tuple(
+            _sanitize_value(item, sensitive_keys)
+            for item in value
+            if not (
+                isinstance(item, str)
+                and _is_local_path(item, allow_repo_id=allow_repo_id)
+            )
+        )
+    return value
+
+
+def _sanitize_hparams(hp: dict, sensitive_keys: set[str]) -> dict:
+    """Recursively remove sensitive keys and local filesystem paths from *hp*."""
+    cleaned: dict = {}
+    for k, v in hp.items():
+        if k in sensitive_keys:
+            continue
+        allow_repo_id = k in _MODEL_ID_KEYS
+        if isinstance(v, str) and _is_local_path(v, allow_repo_id=allow_repo_id):
+            continue
+        cleaned[k] = _sanitize_value(v, sensitive_keys, key=k)
+    return cleaned
+
+
+def _tuples_to_lists(obj: Any) -> Any:
+    """Convert Python tuples to lists so ``yaml.safe_dump`` can serialize them."""
+    if isinstance(obj, dict):
+        return {k: _tuples_to_lists(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_tuples_to_lists(v) for v in obj]
+    return obj
+
+
+def _select_checkpoint(ckpt_dir: str) -> str | None:
+    """Deterministically pick the best checkpoint file in *ckpt_dir*.
+
+    Order of preference:
+      1. ``best-*.ckpt`` sorted by modification time descending
+      2. ``last.ckpt``
+      3. Remaining ``*.ckpt`` sorted by modification time descending
+    """
+    if not ckpt_dir or not os.path.isdir(ckpt_dir):
+        return None
+
+    ckpt_files = [
+        f
+        for f in os.listdir(ckpt_dir)
+        if f.endswith(".ckpt") and os.path.isfile(os.path.join(ckpt_dir, f))
+    ]
+    if not ckpt_files:
+        return None
+
+    def _sort_key(filename: str) -> tuple[float, str]:
+        full = os.path.join(ckpt_dir, filename)
+        try:
+            mtime = os.path.getmtime(full)
+        except OSError:
+            mtime = 0.0
+        return (mtime, filename)
+
+    best_files = [f for f in ckpt_files if f.startswith("best-")]
+    if best_files:
+        best_files.sort(key=_sort_key, reverse=True)
+        return os.path.join(ckpt_dir, best_files[0])
+
+    if "last.ckpt" in ckpt_files:
+        return os.path.join(ckpt_dir, "last.ckpt")
+
+    ckpt_files.sort(key=_sort_key, reverse=True)
+    return os.path.join(ckpt_dir, ckpt_files[0])
+
+
+def _normalize_tags(raw_tags: Any) -> list[str]:
+    """Normalize tags from a comma-separated string, list of strings, or None."""
+    if raw_tags is None:
+        return []
+    if isinstance(raw_tags, str):
+        items = raw_tags.split(",")
+    elif isinstance(raw_tags, (list, tuple)):
+        items = [str(t) for t in raw_tags]
+    else:
+        return []
+    result: list[str] = []
+    for t in items:
+        cleaned = t.replace("\r", " ").replace("\n", " ").strip()
+        if cleaned:
+            result.append(cleaned)
+    return result
+
+
+def _unlink_quietly(path: str | None) -> None:
+    if path and os.path.isfile(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def push(cfg: dict) -> dict:
     """Push model to HuggingFace Hub. Returns ``{"success": True, "url": ...}`` or ``{"error": ...}``."""
+    if not isinstance(cfg, dict):
+        return {"error": "Configuration must be a JSON object."}
+
+    repo_id = cfg.get("repo_id")
+    token = cfg.get("token") or os.environ.get("HF_TOKEN")
+    ckpt_dir = cfg.get("ckpt_dir")
+
+    missing = [
+        name
+        for name, val in (
+            ("repo_id", repo_id),
+            ("token", token),
+            ("ckpt_dir", ckpt_dir),
+        )
+        if not val
+    ]
+    if missing:
+        return {"error": f"Missing required configuration key(s): {', '.join(missing)}"}
+
     try:
         from huggingface_hub import HfApi, create_repo
     except ImportError:
@@ -31,9 +253,6 @@ def push(cfg: dict) -> dict:
             "error": "huggingface_hub is not installed. Run: pip install huggingface_hub"
         }
 
-    repo_id = cfg["repo_id"]
-    token = cfg["token"]
-    ckpt_dir = cfg["ckpt_dir"]
     hparams_path = cfg.get("hparams_path", "")
     task_type = cfg.get("task_type", "Classification")
     backbone = cfg.get("backbone", "unknown")
@@ -44,16 +263,16 @@ def push(cfg: dict) -> dict:
     is_private = cfg.get("is_private", False)
     model_name = cfg.get("model_name", f"{backbone} — {task_type}")
     description = cfg.get("description", "")
-    license_id = cfg.get("license", "apache-2.0")
-    user_tags = [t.strip() for t in cfg.get("tags", "").split(",") if t.strip()]
+    raw_license = cfg.get("license")
+    license_id = (
+        str(raw_license).replace("\r", " ").replace("\n", " ").strip()
+        if raw_license is not None
+        else ""
+    ) or "apache-2.0"
+    user_tags = _normalize_tags(cfg.get("tags"))
 
-    # Find checkpoint
-    ckpt_file = None
-    if os.path.isdir(ckpt_dir):
-        for f in os.listdir(ckpt_dir):
-            if f.endswith(".ckpt"):
-                ckpt_file = os.path.join(ckpt_dir, f)
-
+    # Find checkpoint deterministically
+    ckpt_file = _select_checkpoint(ckpt_dir)
     if not ckpt_file:
         return {
             "error": "No checkpoint file found. Training may not have saved a model yet."
@@ -67,15 +286,22 @@ def push(cfg: dict) -> dict:
     except Exception as e:
         return {"error": f"Failed to create repository: {e}"}
 
-    # Strip optimizer state from checkpoint to reduce size
+    # Strip optimizer state and sensitive local paths from checkpoint before upload
     import torch
 
     from autotimm.core.utils import safe_torch_load
 
-    clean_ckpt = None
+    clean_ckpt: str | None = None
+    clean_hparams_path: str | None = None
+    readme_path: str | None = None
+
     try:
-        raw = safe_torch_load(ckpt_file, map_location="cpu")
-        if isinstance(raw, dict):
+        try:
+            raw = safe_torch_load(ckpt_file, map_location="cpu")
+            if not isinstance(raw, dict):
+                raise ValueError(
+                    f"Expected checkpoint dictionary, got {type(raw).__name__}"
+                )
             keep_keys = {
                 "state_dict",
                 "hyper_parameters",
@@ -84,48 +310,32 @@ def push(cfg: dict) -> dict:
                 "global_step",
             }
             cleaned = {k: v for k, v in raw.items() if k in keep_keys}
-            if cleaned.get("hyper_parameters") and isinstance(
-                cleaned["hyper_parameters"], dict
-            ):
-                sensitive = {
-                    "data_dir",
-                    "data_directory",
-                    "project_path",
-                    "log_dir",
-                    "default_root_dir",
-                    "output_dir",
-                    "root_dir",
-                    "save_dir",
-                    "resume_from_checkpoint",
-                    "ssh_command",
-                    "ssh_key",
-                }
-                cleaned["hyper_parameters"] = {
-                    k: v
-                    for k, v in cleaned["hyper_parameters"].items()
-                    if k not in sensitive
-                    and not (isinstance(v, str) and ("/" in v or "\\" in v))
-                }
+            if isinstance(cleaned.get("hyper_parameters"), dict):
+                cleaned["hyper_parameters"] = _sanitize_hparams(
+                    cleaned["hyper_parameters"], _CKPT_SENSITIVE_KEYS
+                )
             with tempfile.NamedTemporaryFile(suffix=".ckpt", delete=False) as _tmp:
                 clean_ckpt = _tmp.name
             torch.save(cleaned, clean_ckpt)
-    except Exception:
-        clean_ckpt = None
+        except Exception as e:
+            return {"error": f"Failed to sanitize checkpoint before upload: {e}"}
 
-    upload_ckpt = clean_ckpt or ckpt_file
-
-    # Generate model card
-    all_tags = list(dict.fromkeys(["autotimm"] + user_tags))
-    tags_yaml = "\n".join(f"- {t}" for t in all_tags)
-    desc_line = f"\n\n{description}\n" if description else "\n"
-    model_card = f"""---
-library_name: pytorch
-license: {license_id}
-tags:
-{tags_yaml}
-datasets: []
-metrics:
-- accuracy
+        # Generate model card with safely serialized YAML frontmatter
+        all_tags = list(dict.fromkeys(["autotimm"] + user_tags))
+        frontmatter = {
+            "library_name": "pytorch",
+            "license": license_id,
+            "tags": all_tags,
+            "datasets": [],
+            "metrics": ["accuracy"],
+        }
+        frontmatter_yaml = yaml.safe_dump(
+            frontmatter, sort_keys=False, allow_unicode=True
+        ).strip()
+        task_cls_name = _resolve_task_class_name(task_type)
+        desc_line = f"\n\n{description}\n" if description else "\n"
+        model_card = f"""---
+{frontmatter_yaml}
 ---
 
 # {model_name}
@@ -149,9 +359,10 @@ Trained using the **AutoTimm** framework.
 import torch
 from PIL import Image
 from torchvision import transforms
+from autotimm import {task_cls_name}
 
 # Load model
-model = torch.load("pytorch_model.ckpt")
+model = {task_cls_name}.load_from_checkpoint("pytorch_model.ckpt")
 model.eval()
 
 # Preprocess
@@ -173,81 +384,74 @@ with torch.no_grad():
 Trained with PyTorch Lightning + timm via AutoTimm.
 """
 
-    # Sanitize hparams — strip local paths and sensitive keys before uploading
-    clean_hparams_path = None
-    if hparams_path and os.path.isfile(hparams_path):
+        # Sanitize hparams — strip local paths and sensitive keys before uploading
+        if hparams_path and os.path.isfile(hparams_path):
+            _htmp_path: str | None = None
+            try:
+                with open(hparams_path, encoding="utf-8") as f:
+                    hp = yaml.load(f, Loader=_TupleSafeLoader) or {}
+                if isinstance(hp, dict):
+                    hp = _sanitize_hparams(hp, _HPARAMS_SENSITIVE_KEYS)
+                    hp_serializable = _tuples_to_lists(hp)
+                    with tempfile.NamedTemporaryFile(
+                        mode="w",
+                        suffix=".yaml",
+                        delete=False,
+                        encoding="utf-8",
+                        newline="\n",
+                    ) as _htmp:
+                        _htmp_path = _htmp.name
+                        yaml.safe_dump(
+                            hp_serializable,
+                            _htmp,
+                            default_flow_style=False,
+                            sort_keys=False,
+                        )
+                    clean_hparams_path = _htmp_path
+            except Exception:
+                _unlink_quietly(_htmp_path)
+
+        # Upload files
         try:
-            import yaml
-
-            with open(hparams_path) as f:
-                hp = yaml.safe_load(f) or {}
-            if isinstance(hp, dict):
-                sensitive = {
-                    "data_dir",
-                    "data_directory",
-                    "project_path",
-                    "log_dir",
-                    "default_root_dir",
-                    "output_dir",
-                    "root_dir",
-                    "save_dir",
-                    "resume_from_checkpoint",
-                    "ssh_command",
-                    "ssh_key",
-                    "callbacks",
-                    "logger",
-                    "profiler",
-                }
-                hp = {
-                    k: v
-                    for k, v in hp.items()
-                    if k not in sensitive
-                    and not (isinstance(v, str) and (os.sep in v or "/" in v))
-                }
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".yaml", delete=False
-                ) as _htmp:
-                    yaml.dump(hp, _htmp, default_flow_style=False)
-                clean_hparams_path = _htmp.name
-        except Exception:
-            pass
-
-    # Upload files
-    try:
-        api.upload_file(
-            path_or_fileobj=upload_ckpt,
-            path_in_repo="pytorch_model.ckpt",
-            repo_id=repo_id,
-            token=token,
-        )
-
-        if clean_hparams_path:
             api.upload_file(
-                path_or_fileobj=clean_hparams_path,
-                path_in_repo="hparams.yaml",
+                path_or_fileobj=clean_ckpt,
+                path_in_repo="pytorch_model.ckpt",
                 repo_id=repo_id,
                 token=token,
             )
 
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False) as tmp:
-            tmp.write(model_card)
-        api.upload_file(
-            path_or_fileobj=tmp.name,
-            path_in_repo="README.md",
-            repo_id=repo_id,
-            token=token,
-        )
-        os.unlink(tmp.name)
+            if clean_hparams_path:
+                api.upload_file(
+                    path_or_fileobj=clean_hparams_path,
+                    path_in_repo="hparams.yaml",
+                    repo_id=repo_id,
+                    token=token,
+                )
 
-        url = f"https://huggingface.co/{repo_id}"
-        return {"success": True, "url": url}
-    except Exception as e:
-        return {"error": f"Upload failed: {e}"}
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                suffix=".md",
+                delete=False,
+                encoding="utf-8",
+                newline="\n",
+            ) as tmp:
+                readme_path = tmp.name
+                tmp.write(model_card)
+            api.upload_file(
+                path_or_fileobj=readme_path,
+                path_in_repo="README.md",
+                repo_id=repo_id,
+                token=token,
+            )
+
+            url = f"https://huggingface.co/{repo_id}"
+            return {"success": True, "url": url}
+        except Exception as e:
+            return {"error": f"Upload failed: {e}"}
     finally:
-        if clean_ckpt and os.path.isfile(clean_ckpt):
-            os.unlink(clean_ckpt)
-        if clean_hparams_path and os.path.isfile(clean_hparams_path):
-            os.unlink(clean_hparams_path)
+        _unlink_quietly(clean_ckpt)
+        _unlink_quietly(clean_hparams_path)
+        _unlink_quietly(readme_path)
 
 
 def main() -> None:
@@ -283,10 +487,28 @@ def main() -> None:
     args = parser.parse_args()
 
     # Priority: --config flag > HF_PUSH_CFG env var > individual CLI args
-    if args.config:
-        cfg = json.loads(args.config)
-    elif "HF_PUSH_CFG" in os.environ:
-        cfg = json.loads(os.environ["HF_PUSH_CFG"])
+    if args.config is not None or "HF_PUSH_CFG" in os.environ:
+        raw_json = args.config if args.config is not None else os.environ["HF_PUSH_CFG"]
+        try:
+            cfg = json.loads(raw_json)
+        except json.JSONDecodeError as e:
+            print(json.dumps({"error": f"Invalid JSON configuration: {e}"}))
+            sys.exit(1)
+        if not isinstance(cfg, dict):
+            print(json.dumps({"error": "Configuration must be a JSON object."}))
+            sys.exit(1)
+        if not cfg.get("token") and os.environ.get("HF_TOKEN"):
+            cfg["token"] = os.environ["HF_TOKEN"]
+        missing = [k for k in ("repo_id", "token", "ckpt_dir") if not cfg.get(k)]
+        if missing:
+            print(
+                json.dumps(
+                    {
+                        "error": f"Missing required configuration key(s): {', '.join(missing)}"
+                    }
+                )
+            )
+            sys.exit(1)
     elif args.repo_id and (args.token or os.environ.get("HF_TOKEN")) and args.ckpt_dir:
         cfg = {
             "repo_id": args.repo_id,

@@ -2,9 +2,9 @@
 
 from typing import Literal
 
-import cv2
 import numpy as np
 import torch
+import torchvision.transforms.functional as TF
 from PIL import Image
 
 from autotimm.interpretation.base import BaseInterpreter
@@ -48,17 +48,35 @@ class IntegratedGradients(BaseInterpreter):
         baseline: Literal["black", "white", "blur", "random"] | torch.Tensor = "black",
         steps: int = 50,
         use_cuda: bool = True,
+        device: torch.device | str | None = None,
+        *,
+        _preserve_model_state: bool = False,
     ):
         # Don't call super().__init__ with target_layer since IG doesn't need it
         self.model = model
-        self.model.eval()
-        self.device = torch.device(
-            "cuda" if use_cuda and torch.cuda.is_available() else "cpu"
-        )
-        self.model.to(self.device)
+        if not _preserve_model_state:
+            self.model.eval()
 
-        # Unwrap torch.compile'd modules so backward() can reach leaf inputs
-        self._unwrap_compiled_modules()
+        if device is not None:
+            self.device = torch.device(device)
+        elif _preserve_model_state:
+            model_device = getattr(model, "device", None)
+            if isinstance(model_device, torch.device):
+                self.device = model_device
+            else:
+                try:
+                    self.device = next(model.parameters()).device
+                except StopIteration:
+                    self.device = torch.device("cpu")
+        else:
+            self.device = torch.device(
+                "cuda" if use_cuda and torch.cuda.is_available() else "cpu"
+            )
+
+        if not _preserve_model_state:
+            self.model.to(self.device)
+            # Unwrap torch.compile'd modules so backward() can reach leaf inputs
+            self._unwrap_compiled_modules()
 
         self.baseline_type = baseline if isinstance(baseline, str) else "custom"
         self.custom_baseline = baseline if isinstance(baseline, torch.Tensor) else None
@@ -69,13 +87,6 @@ class IntegratedGradients(BaseInterpreter):
         self.activations = None
         self.gradients = None
         self._hooks = []
-
-    def _unwrap_compiled_modules(self):
-        """Replace any torch.compile'd submodules with their originals."""
-        for name, module in self.model.named_children():
-            orig = getattr(module, "_orig_mod", None)
-            if orig is not None:
-                setattr(self.model, name, orig)
 
     def _generate_baseline(self, input_tensor: torch.Tensor) -> torch.Tensor:
         """
@@ -101,15 +112,18 @@ class IntegratedGradients(BaseInterpreter):
         elif self.baseline_type == "white":
             return torch.ones_like(input_tensor)
         elif self.baseline_type == "blur":
-            # Apply Gaussian blur as baseline
-            img_np = input_tensor.detach().squeeze(0).cpu().numpy().transpose(1, 2, 0)
-            if img_np.max() <= 1.0:
-                img_np = (img_np * 255).astype(np.uint8)
-            blurred = cv2.GaussianBlur(img_np, (51, 51), 50)
-            if blurred.max() > 1.0:
-                blurred = blurred.astype(np.float32) / 255.0
-            blurred = torch.from_numpy(blurred.transpose(2, 0, 1)).unsqueeze(0)
-            return blurred.float().to(self.device)
+            # Apply Gaussian blur directly on float32 tensor so normalized
+            # (possibly negative) values and 1-channel inputs are preserved.
+            _, _, h, w = input_tensor.shape
+            k_h = max(min(51, h - (1 - h % 2)), 1)
+            k_w = max(min(51, w - (1 - w % 2)), 1)
+            sigma = min(20.0, max(float(min(k_h, k_w)) / 3.0, 0.1))
+            blurred = TF.gaussian_blur(
+                input_tensor.detach().float(),
+                kernel_size=[k_h, k_w],
+                sigma=[sigma, sigma],
+            )
+            return blurred.to(dtype=input_tensor.dtype, device=self.device)
         elif self.baseline_type == "random":
             return torch.rand_like(input_tensor)
         else:
@@ -151,8 +165,8 @@ class IntegratedGradients(BaseInterpreter):
             input_tensor, baseline, target_class
         )
 
-        # Sum across channels to get spatial attribution
-        attribution = attribution.sum(dim=1).squeeze()
+        # Sum across channels to get spatial attribution (keep 2D shape)
+        attribution = attribution.sum(dim=1)[0]
 
         # Normalize if requested
         if normalize:
@@ -324,11 +338,11 @@ class IntegratedGradients(BaseInterpreter):
                 output_input[0, target_class] - output_baseline[0, target_class]
             ).item()
 
-        # Sum of attributions (need to recompute with full channels)
-        full_attribution = self._compute_integrated_gradients(
-            input_tensor, baseline, target_class
-        )
-        attr_sum = full_attribution.sum().item()
+        # Use the passed attribution directly to verify completeness
+        if isinstance(attribution, torch.Tensor):
+            attr_sum = float(attribution.detach().sum().item())
+        else:
+            attr_sum = float(np.asarray(attribution).sum())
 
         # Completeness error
         completeness_error = abs(score_diff - attr_sum)
@@ -395,6 +409,12 @@ class SmoothGrad:
         """
         return self.explain(image, target_class, **kwargs)
 
+    def _preprocess_image(
+        self, image: Image.Image | np.ndarray | torch.Tensor
+    ) -> torch.Tensor:
+        """Delegate preprocessing to the base explainer."""
+        return self.base_explainer._preprocess_image(image)
+
     def explain(
         self,
         image: Image.Image | np.ndarray | torch.Tensor,
@@ -415,10 +435,24 @@ class SmoothGrad:
         # Preprocess to tensor
         input_tensor = self.base_explainer._preprocess_image(image)
 
+        # Resolve target_class on the clean input before adding noise so all
+        # noisy samples explain the same class.
+        if target_class is None:
+            with torch.no_grad():
+                output = self.base_explainer.model(input_tensor)
+                if isinstance(output, dict):
+                    output = output.get(
+                        "logits", output.get("output", next(iter(output.values())))
+                    )
+                if output.ndim == 4:
+                    target_class = int(output.mean(dim=(2, 3)).argmax(dim=1).item())
+                else:
+                    target_class = int(output.argmax(dim=1).item())
+
         # Accumulate attributions
         accumulated_attr = None
 
-        for i in range(self.num_samples):
+        for _ in range(self.num_samples):
             # Add Gaussian noise. No clamping to [0, 1]: `input_tensor` comes
             # from BaseInterpreter._preprocess_image, which normalizes with
             # ImageNet (or backbone-specific) mean/std — values are not bounded
@@ -432,14 +466,24 @@ class SmoothGrad:
 
             # Accumulate
             if accumulated_attr is None:
-                accumulated_attr = attr
+                accumulated_attr = attr.astype(np.float64, copy=True)
             else:
                 accumulated_attr += attr
 
         # Average
-        smoothed_attr = accumulated_attr / self.num_samples
+        smoothed_attr = (accumulated_attr / self.num_samples).astype(np.float32)
 
         return smoothed_attr
+
+    def __enter__(self):
+        """Enter context manager."""
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """Remove hooks on the underlying explainer when exiting context manager."""
+        if hasattr(self.base_explainer, "_remove_hooks"):
+            self.base_explainer._remove_hooks()
+        return False
 
 
 __all__ = [

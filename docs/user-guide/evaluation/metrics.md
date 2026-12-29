@@ -4,7 +4,36 @@ description: Configure explicit torchmetrics evaluation in AutoTimm with MetricC
 
 # Metrics
 
-AutoTimm uses explicit metric configuration through `MetricConfig` and `MetricManager`. No default metrics are provided - you must specify exactly what you want to track.
+AutoTimm supports both a one-line **`metrics="default"`** preset for every task and full explicit metric configuration through `MetricConfig` and `MetricManager`. For the full inventory of all `torchmetrics` classes alongside optimizers and LR schedulers, see [Metrics, Optimizers & LR Schedulers](../training/optimizers-schedulers-metrics.md).
+
+## Quick Start: `metrics="default"`
+
+Pass `metrics="default"` to any AutoTimm task model to get sensible per-task defaults automatically:
+
+```python
+from autotimm import (
+    ImageClassifier,
+    ObjectDetector,
+    YOLOXDetector,
+    SemanticSegmentor,
+    InstanceSegmentor,
+)
+
+# Classification: Accuracy + macro F1 (multi-class or multi-label) on train/val/test
+clf = ImageClassifier(backbone="resnet50", num_classes=10, metrics="default")
+
+# Semantic Segmentation: multiclass JaccardIndex (mIoU, respects ignore_index) on val/test
+seg = SemanticSegmentor(backbone="resnet50", num_classes=19, ignore_index=255, metrics="default")
+
+# Object Detection / YOLOX: COCO bbox MeanAveragePrecision on val/test
+det = ObjectDetector(backbone="resnet50", num_classes=80, metrics="default")
+yolox = YOLOXDetector(model_name="yolox-s", num_classes=80, metrics="default")
+
+# Instance Segmentation: COCO mask MeanAveragePrecision on val/test
+inst = InstanceSegmentor(backbone="resnet50", num_classes=80, metrics="default")
+```
+
+For full control over metric names, parameters, stages, and custom classes, configure `MetricConfig` objects directly as shown below.
 
 ## Metric Lifecycle
 
@@ -73,7 +102,7 @@ accuracy = MetricConfig(
 |-----------|----------|-------------|
 | `name` | Yes | Unique identifier for logging |
 | `backend` | Yes | `"torchmetrics"` or `"custom"` |
-| `metric_class` | Yes | Class name or full path |
+| `metric_class` | Yes | Class name, dotted path, Python class, factory callable, or `nn.Module` instance (for `backend="custom"`) |
 | `params` | Yes | Constructor parameters |
 | `stages` | Yes | List: `"train"`, `"val"`, `"test"` |
 | `log_on_step` | No | Log each step (default: `False`) |
@@ -148,6 +177,69 @@ MetricConfig(
 )
 ```
 
+### Concrete `Multiclass*` and `Multilabel*` Classes
+
+In addition to generic wrappers (`Accuracy`, `F1Score`, etc. with `params={"task": ...}`), you can reference concrete classes from `torchmetrics.classification` directly (e.g., `MulticlassAccuracy`, `MulticlassF1Score`, `MultilabelAccuracy`, `MultilabelAUROC`). `MetricManager` inspects each metric's constructor signature and only passes `num_classes` or `num_labels` when accepted:
+
+```python
+metrics = [
+    MetricConfig(
+        name="mc_acc",
+        backend="torchmetrics",
+        metric_class="MulticlassAccuracy",
+        params={"average": "macro"},  # num_classes auto-injected
+        stages=["val", "test"],
+    ),
+]
+```
+
+### Probability & Ranking Metrics (`AUROC`, `AveragePrecision`)
+
+In `ImageClassifier`, probability- and ranking-based metrics — including `AUROC`, `BinaryAUROC`, `MulticlassAUROC`, `MultilabelAUROC`, `AveragePrecision`, `BinaryAveragePrecision`, `MulticlassAveragePrecision`, `MultilabelAveragePrecision`, and `MultilabelRankingAveragePrecision` — automatically receive class probabilities (softmax for multi-class, sigmoid for multi-label) rather than thresholded predictions:
+
+```python
+metrics = [
+    MetricConfig(
+        name="auroc",
+        backend="torchmetrics",
+        metric_class="AUROC",
+        params={"task": "multiclass"},
+        stages=["val", "test"],
+    ),
+    MetricConfig(
+        name="ap",
+        backend="torchmetrics",
+        metric_class="AveragePrecision",
+        params={"task": "multiclass"},
+        stages=["val", "test"],
+    ),
+]
+```
+
+### Segmentation Metrics (`torchmetrics.segmentation`)
+
+`MetricManager` also resolves classes from `torchmetrics.segmentation`, such as `MeanIoU` and `DiceScore`, in addition to `JaccardIndex`:
+
+```python
+seg_metrics = [
+    MetricConfig(
+        name="mean_iou",
+        backend="torchmetrics",
+        metric_class="MeanIoU",
+        params={"num_classes": 19},
+        stages=["val", "test"],
+        prog_bar=True,
+    ),
+    MetricConfig(
+        name="dice",
+        backend="torchmetrics",
+        metric_class="DiceScore",
+        params={"num_classes": 19},
+        stages=["val", "test"],
+    ),
+]
+```
+
 ### Binary Classification
 
 ```python
@@ -193,9 +285,10 @@ class CustomAccuracy(torchmetrics.Metric):
         return self.correct.float() / self.total
 ```
 
-Use in AutoTimm:
+Use in AutoTimm (supported across classification, segmentation, object detection, YOLOX, and instance segmentation tasks) via any of 4 forms—a dotted import path (YAML/CLI-friendly), a direct Python class, a factory callable, or a pre-instantiated `nn.Module`/`torchmetrics.Metric` (deep-copied per stage for isolated state):
 
 ```python
+# 1. Dotted import path (best for YAML / CLI)
 MetricConfig(
     name="custom_accuracy",
     backend="custom",
@@ -203,7 +296,34 @@ MetricConfig(
     params={"threshold": 0.5},
     stages=["val"],
 )
+
+# 2. Direct Python class
+MetricConfig(
+    name="custom_accuracy_cls",
+    backend="custom",
+    metric_class=CustomAccuracy,
+    params={"threshold": 0.5},
+    stages=["val"],
+)
+
+# 3. Factory callable
+MetricConfig(
+    name="custom_accuracy_fn",
+    backend="custom",
+    metric_class=lambda: CustomAccuracy(threshold=0.5),
+    stages=["val"],
+)
+
+# 4. Pre-instantiated Module / Metric (deep-copied per stage)
+MetricConfig(
+    name="custom_accuracy_inst",
+    backend="custom",
+    metric_class=CustomAccuracy(threshold=0.5),
+    stages=["train", "val", "test"],
+)
 ```
+
+For detection (`ObjectDetector`, `YOLOXDetector`) and instance segmentation (`InstanceSegmentor`), custom metrics receive `(preds, targets)` in the same `list[dict]` format used by `MeanAveragePrecision`, and scalar or dict results are logged automatically.
 
 ## MetricManager
 

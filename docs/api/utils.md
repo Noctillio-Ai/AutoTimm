@@ -240,25 +240,15 @@ print(optimizers["torch"])
 
 ### Available Optimizers
 
-**Torch:**
+Optimizers are dynamically discovered from PyTorch and timm. For full details, usage with `backbone_lr_mult` / `layer_decay`, and custom optimizers (dotted dict, Python class, or factory callable), see [Metrics, Optimizers & LR Schedulers](../user-guide/training/optimizers-schedulers-metrics.md).
 
-- `adamw` - AdamW
-- `adam` - Adam
-- `sgd` - SGD
-- `rmsprop` - RMSprop
-- `adagrad` - Adagrad
+**PyTorch (`torch.optim`, 15 total):**
 
-**Timm:**
+`adadelta`, `adafactor`, `adagrad`, `adam`, `adamax`, `adamw`, `asgd`, `lbfgs`, `muon`, `nadam`, `radam`, `rmsprop`, `rprop`, `sgd`, `sparseadam`
 
-- `adamp` - AdamP
-- `sgdp` - SGDP
-- `adabelief` - AdaBelief
-- `radam` - RAdam
-- `adahessian` - Adahessian
-- `lamb` - LAMB
-- `lars` - LARS
-- `madgrad` - MADGRAD
-- `novograd` - NovoGrad
+**Timm (`timm.optim`, 23 total):**
+
+`adabelief`, `adafactor`, `adafactorbigvision`, `adahessian`, `adamp`, `adamwlegacy`, `adan`, `adopt`, `lamb`, `laprop`, `lars`, `lion`, `lookahead`, `madgrad`, `mars`, `muon`, `nadamlegacy`, `nadamw`, `nvnovograd`, `radamlegacy`, `rmsproptf`, `sgdp`, `sgdw`
 
 ---
 
@@ -305,7 +295,7 @@ print(schedulers["torch"])
 
 ### Available Schedulers
 
-Schedulers are dynamically discovered from PyTorch and timm. Common schedulers include:
+Schedulers are dynamically discovered from PyTorch and timm, in addition to built-in shortcuts (`cosine`, `step`, `multistep`, `exponential`, `linear`, `polynomial`, `onecycle`, `plateau`, `cosine_with_restarts`, `yolox`), built-in linear warmup (`warmup_epochs`, `warmup_start_factor`), and custom schedulers (dotted dict, Python class, or factory callable). See [Metrics, Optimizers & LR Schedulers](../user-guide/training/optimizers-schedulers-metrics.md). Common schedulers include:
 
 **PyTorch (15 total):**
 
@@ -335,6 +325,21 @@ Schedulers are dynamically discovered from PyTorch and timm. Common schedulers i
 - `tanhlrscheduler` - TanhLRScheduler
 
 ---
+
+## Typing & Package Metadata
+
+AutoTimm ships with a PEP 561 `py.typed` marker (`src/autotimm/py.typed`), enabling static type checkers (such as `mypy` and `pyright`) and IDE autocomplete to use AutoTimm's inline type annotations directly.
+
+## Interpreter Context Managers
+
+All interpretation classes inheriting from `BaseInterpreter` (`GradCAM`, `GradCAMPlusPlus`, `IntegratedGradients`, `SmoothGrad`, `AttentionRollout`, `AttentionFlow`) implement the Python context manager protocol (`__enter__` / `__exit__`), ensuring forward/backward hooks are deterministically removed on exit:
+
+```python
+from autotimm.interpretation import GradCAM
+
+with GradCAM(model) as cam:
+    heatmap = cam.explain(image)
+```
 
 ## Full Example
 

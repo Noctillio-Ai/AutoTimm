@@ -4,123 +4,97 @@ description: Runnable AutoTimm image classification examples covering CIFAR-10, 
 
 # Classification Examples
 
-This page demonstrates image classification tasks using AutoTimm.
+Runnable examples for single-label and multi-label image classification with AutoTimm.
 
 ## Classification Workflow
 
 ```mermaid
 graph TD
-    A[Dataset] --> A1[Download/Locate]
-    A1 --> A2[Verify Structure]
-    A2 --> B[ImageDataModule]
-    B --> B1[Configure Transforms]
-    B1 --> B2[Setup DataLoaders]
-    
-    C[Backbone] --> C1[Select Architecture]
-    C1 --> C2[Load Pretrained]
-    C2 --> D[ImageClassifier]
-    D --> D1[Add Task Head]
-    
-    E[MetricConfig] --> E1[Choose Metrics]
-    E1 --> E2[Set Parameters]
-    E2 --> F[MetricManager]
-    F --> F1[Initialize Metrics]
-    F1 --> D
-    
-    B2 --> G[AutoTrainer]
+    A[Dataset] --> B[ImageDataModule / MultiLabelImageDataModule]
+    B --> B1[TransformConfig & image_backend]
+    C[timm / HF Hub Backbone] --> D[ImageClassifier]
+    E["metrics='default' or MetricConfig"] --> D
+    B1 --> G[AutoTrainer]
     D --> G
-    H[LoggerConfig] --> H1[Configure Backend]
-    H1 --> H2[Set Parameters]
-    H2 --> G
-    
-    G --> G1[Setup Callbacks]
-    G1 --> G2[Configure GPUs]
-    G2 --> I[Training]
-    
-    I --> I1[Training Loop]
-    I1 --> I2[Log Metrics]
-    I2 --> I3[Save Checkpoints]
-    I3 --> J[Validation]
-    
-    J --> J1[Compute Metrics]
-    J1 --> J2[Early Stopping Check]
-    J2 --> J3{Continue?}
-    J3 -->|Yes| I1
-    J3 -->|No| K[Testing]
-    
-    K --> K1[Load Best Model]
-    K1 --> K2[Test Evaluation]
-    K2 --> L[Results]
-    L --> L1[Generate Reports]
-    L1 --> L2[Save Predictions]
-    L2 --> L3[Plot Metrics]
-    
+    H[LoggerConfig] --> G
+    G --> I[Train & Validate]
+    I --> K[Test Evaluation]
+    K --> L["model.predict(image, return_probs=True)"]
+
     style B fill:#2196F3,stroke:#1976D2
     style D fill:#1976D2,stroke:#1565C0
-    style F fill:#2196F3,stroke:#1976D2
     style G fill:#1976D2,stroke:#1565C0
     style I fill:#2196F3,stroke:#1976D2
-    style K fill:#1976D2,stroke:#1565C0
     style L fill:#2196F3,stroke:#1976D2
 ```
 
 ## CIFAR-10 Classification
 
-Basic training with ResNet-18 on CIFAR-10 using MetricManager.
+**Script:** [`examples/getting_started/classify_cifar10.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/getting_started/classify_cifar10.py)
+
+Train ResNet-18 on CIFAR-10 using one-line `metrics="default"` (Accuracy + macro F1), `TransformConfig`, automatic LR tuning, `compile_model="auto"`, `model.summary()`, and raw-image `model.predict()`.
 
 ```python
-import autotimm as at  # recommended alias
+from PIL import Image
+
 from autotimm import (
     AutoTrainer,
     ImageClassifier,
     ImageDataModule,
     LoggerConfig,
-    MetricConfig,
-    MetricManager,
+    LoggingConfig,
+    TransformConfig,
+    TunerConfig,
 )
 
 
 def main():
-    # Data
+    # Switch backend="albumentations" and image_backend="auto" | "pil" | "opencv" as needed
+    transform_config = TransformConfig(
+        preset="default",
+        backend="torchvision",
+        image_backend="auto",
+        image_size=224,
+    )
+
     data = ImageDataModule(
         data_dir="./data",
         dataset_name="CIFAR10",
-        image_size=224,
         batch_size=64,
+        num_workers=4,
+        transform_config=transform_config,
+        backbone="resnet18",
     )
 
-    # Metrics
-    metric_configs = [
-        MetricConfig(
-            name="accuracy",
-            backend="torchmetrics",
-            metric_class="Accuracy",
-            params={"task": "multiclass"},
-            stages=["train", "val", "test"],
-            prog_bar=True,
-        ),
-    ]
-
-    # Create MetricManager
-    metric_manager = MetricManager(configs=metric_configs, num_classes=10)
-
-    # Model
     model = ImageClassifier(
         backbone="resnet18",
         num_classes=10,
-        metrics=metric_manager,
+        metrics="default",  # Auto-configures Accuracy + macro F1Score
+        transform_config=transform_config,
+        logging_config=LoggingConfig(log_learning_rate=True, log_gradient_norm=True),
         lr=1e-3,
+        scheduler="cosine",
+        compile_model="auto",  # Compiles where supported; skips safely on MPS/Windows
     )
 
-    # Train
+    print(model.summary()["formatted"])
+
     trainer = AutoTrainer(
         max_epochs=10,
-        logger=[LoggerConfig(backend="tensorboard", params={"save_dir": "logs"})],
+        accelerator="auto",
+        logger=[LoggerConfig(backend="tensorboard", params={"save_dir": "lightning_logs"})],
+        tuner_config=TunerConfig(auto_lr=True, auto_batch_size=False),
         checkpoint_monitor="val/accuracy",
+        checkpoint_mode="max",
     )
 
     trainer.fit(model, datamodule=data)
     trainer.test(model, datamodule=data)
+
+    # Direct raw-image inference (accepts PIL Image, file path, ndarray, or tensor)
+    probs = model.predict(Image.open("sample.jpg"), return_probs=True)
+    pred_class = int(probs.argmax(dim=-1).item())
+    print(f"Predicted class: {pred_class} (confidence={probs[0, pred_class]:.3f})")
 
 
 if __name__ == "__main__":
@@ -131,7 +105,9 @@ if __name__ == "__main__":
 
 ## Custom Folder Dataset
 
-Training on your own images organized in folders.
+**Script:** [`examples/getting_started/classify_custom_folder.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/getting_started/classify_custom_folder.py)
+
+Train on an `ImageFolder`-structured dataset (`dataset/train/<class>/`, `dataset/val/<class>/`) with Albumentations + OpenCV decoding via `TransformConfig`, explicit custom `MetricConfig` / `MetricManager`, and Weights & Biases logging.
 
 ```python
 from autotimm import (
@@ -139,53 +115,73 @@ from autotimm import (
     ImageClassifier,
     ImageDataModule,
     LoggerConfig,
+    LoggingConfig,
     MetricConfig,
     MetricManager,
+    TransformConfig,
 )
 
 
 def main():
-    # Your data structure:
-    # dataset/
-    #   train/
-    #     class_a/...
-    #     class_b/...
-    #   val/
-    #     class_a/...
-    #     class_b/...
+    transform_config = TransformConfig(
+        preset="strong",
+        backend="albumentations",
+        image_backend="opencv",  # Options: "auto", "pil", "opencv"
+        image_size=384,
+    )
 
     data = ImageDataModule(
-        data_dir="./dataset",
-        image_size=384,
+        data_dir="/path/to/your/dataset",
         batch_size=16,
+        num_workers=4,
+        transform_config=transform_config,
+        backbone="efficientnet_b3",
     )
     data.setup("fit")
+    print(data.summary())
 
-    metric_configs = [
-        MetricConfig(
-            name="accuracy",
-            backend="torchmetrics",
-            metric_class="Accuracy",
-            params={"task": "multiclass"},
-            stages=["train", "val", "test"],
-            prog_bar=True,
-        ),
-    ]
-
-    metric_manager = MetricManager(configs=metric_configs, num_classes=data.num_classes)
+    # Pass metrics="default" for standard Accuracy + macro F1, or specify custom metrics:
+    metric_manager = MetricManager(
+        configs=[
+            MetricConfig(
+                name="accuracy",
+                backend="torchmetrics",
+                metric_class="Accuracy",
+                params={"task": "multiclass"},
+                stages=["train", "val", "test"],
+                prog_bar=True,
+            ),
+            MetricConfig(
+                name="f1",
+                backend="torchmetrics",
+                metric_class="F1Score",
+                params={"task": "multiclass", "average": "macro"},
+                stages=["val", "test"],
+            ),
+        ],
+        num_classes=data.num_classes,
+    )
 
     model = ImageClassifier(
         backbone="efficientnet_b3",
         num_classes=data.num_classes,
         metrics=metric_manager,
+        transform_config=transform_config,
+        logging_config=LoggingConfig(log_learning_rate=True, log_gradient_norm=True),
+        lr=3e-4,
+        scheduler="cosine",
+        label_smoothing=0.1,
+        mixup_alpha=0.2,
+        compile_model="auto",
     )
 
     trainer = AutoTrainer(
         max_epochs=20,
+        precision="bf16-mixed",
         logger=[LoggerConfig(backend="wandb", params={"project": "my-project"})],
         checkpoint_monitor="val/accuracy",
+        checkpoint_mode="max",
     )
-
     trainer.fit(model, datamodule=data)
 
 
@@ -197,44 +193,68 @@ if __name__ == "__main__":
 
 ## ViT Fine-Tuning
 
-Two-phase fine-tuning for Vision Transformers with MetricManager.
+**Script:** [`examples/getting_started/vit_finetuning.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/getting_started/vit_finetuning.py)
+
+Two-phase Vision Transformer fine-tuning: linear probe with `freeze_backbone=True`, then full fine-tuning via `model.unfreeze_backbone()`.
 
 ```python
-from autotimm import AutoTrainer, ImageClassifier, MetricConfig, MetricManager
+from autotimm import (
+    AutoTrainer,
+    BackboneConfig,
+    ImageClassifier,
+    ImageDataModule,
+    LoggerConfig,
+)
 
 
 def main():
-    metric_configs = [
-        MetricConfig(
-            name="accuracy",
-            backend="torchmetrics",
-            metric_class="Accuracy",
-            params={"task": "multiclass"},
-            stages=["train", "val", "test"],
-        ),
-    ]
+    data = ImageDataModule(
+        data_dir="/path/to/your/dataset",
+        image_size=224,
+        batch_size=32,
+        num_workers=4,
+        augmentation_preset="randaugment",
+        image_backend="auto",
+    )
+    data.setup("fit")
 
-    metric_manager = MetricManager(configs=metric_configs, num_classes=data.num_classes)
+    backbone_cfg = BackboneConfig(
+        model_name="vit_base_patch16_224",
+        pretrained=True,
+        drop_path_rate=0.1,
+    )
 
     # Phase 1: Linear probe (frozen backbone)
     model = ImageClassifier(
-        backbone="vit_base_patch16_224",
+        backbone=backbone_cfg,
         num_classes=data.num_classes,
-        metrics=metric_manager,
+        metrics="default",
         freeze_backbone=True,
         lr=1e-2,
+        scheduler="cosine",
+        compile_model="auto",
     )
 
-    trainer = AutoTrainer(max_epochs=5)
-    trainer.fit(model, datamodule=data)
+    AutoTrainer(
+        max_epochs=5,
+        precision="bf16-mixed",
+        logger=[LoggerConfig(backend="wandb", params={"project": "vit-finetune", "name": "linear-probe"})],
+        checkpoint_monitor="val/accuracy",
+    ).fit(model, datamodule=data)
 
-    # Phase 2: Full fine-tune
-    for param in model.backbone.parameters():
-        param.requires_grad = True
-
+    # Phase 2: Full fine-tuning
+    model.unfreeze_backbone()
     model._lr = 1e-4
-    trainer = AutoTrainer(max_epochs=20, gradient_clip_val=1.0)
+
+    trainer = AutoTrainer(
+        max_epochs=20,
+        precision="bf16-mixed",
+        gradient_clip_val=1.0,
+        logger=[LoggerConfig(backend="wandb", params={"project": "vit-finetune", "name": "full-finetune"})],
+        checkpoint_monitor="val/accuracy",
+    )
     trainer.fit(model, datamodule=data)
+    trainer.test(model, datamodule=data)
 
 
 if __name__ == "__main__":
@@ -245,87 +265,66 @@ if __name__ == "__main__":
 
 ## Multi-Label Classification
 
-Multi-label classification where each image can belong to multiple classes simultaneously.
-Uses `MultiLabelImageDataModule` for CSV-based data and `ImageClassifier` with `multi_label=True`.
+**Script:** [`examples/data_training/multilabel_classification.py`](https://github.com/Noctillio-Ai/AutoTimm/blob/main/examples/data_training/multilabel_classification.py)
+
+Multi-label classification where each image can belong to multiple classes simultaneously, using `MultiLabelImageDataModule` and `ImageClassifier(..., multi_label=True, metrics="default")`.
 
 ```python
 from autotimm import (
     AutoTrainer,
     ImageClassifier,
-    MetricConfig,
     MultiLabelImageDataModule,
 )
 
 
 def main():
-    # Data - CSV with columns: image_path, cat, dog, outdoor, indoor
+    # CSV format: image_path,cat,dog,outdoor,indoor
     data = MultiLabelImageDataModule(
         train_csv="train.csv",
         val_csv="val.csv",
         image_dir="./images",
         image_size=224,
         batch_size=32,
+        image_backend="auto",
     )
     data.setup("fit")
 
-    num_labels = data.num_labels  # auto-detected from CSV
-
-    # Multilabel metrics
-    metrics = [
-        MetricConfig(
-            name="accuracy",
-            backend="torchmetrics",
-            metric_class="MultilabelAccuracy",
-            params={"num_labels": num_labels},
-            stages=["train", "val"],
-            prog_bar=True,
-        ),
-        MetricConfig(
-            name="f1",
-            backend="torchmetrics",
-            metric_class="MultilabelF1Score",
-            params={"num_labels": num_labels, "average": "macro"},
-            stages=["val"],
-        ),
-    ]
-
-    # Model - multi_label=True switches to BCEWithLogitsLoss + sigmoid
-    # Use loss_fn to override the default loss (e.g., loss_fn="focal" or a custom nn.Module)
+    # multi_label=True switches to BCEWithLogitsLoss, sigmoid predictions,
+    # and auto-configures MultilabelAccuracy + macro MultilabelF1Score via metrics="default".
     model = ImageClassifier(
-        backbone="resnet50",
-        num_classes=num_labels,
+        backbone="resnet18",
+        num_classes=len(data.label_names),
         multi_label=True,
         threshold=0.5,
-        metrics=metrics,
+        metrics="default",
         lr=1e-3,
+        scheduler="cosine",
+        compile_model="auto",
     )
+    print(model.summary()["formatted"])
 
-    # Train
-    trainer = AutoTrainer(max_epochs=10)
+    trainer = AutoTrainer(max_epochs=10, accelerator="auto")
     trainer.fit(model, datamodule=data)
+
+    # Raw-image inference returns per-label sigmoid probabilities
+    probs = model.predict("images/sample.jpg", return_probs=True)[0]
+    active = [
+        f"{name} ({p:.2f})"
+        for name, p in zip(data.label_names, probs.tolist())
+        if p >= model._threshold
+    ]
+    print("Predicted labels:", active)
 
 
 if __name__ == "__main__":
     main()
 ```
 
-**Key differences from single-label:**
-
-- Data: CSV with multi-hot label columns instead of ImageFolder directories
-- Model: `multi_label=True` uses `BCEWithLogitsLoss` and sigmoid predictions
-- Metrics: Use `Multilabel*` metrics (e.g., `MultilabelAccuracy`, `MultilabelF1Score`)
-- `predict_step` returns per-label sigmoid probabilities (each in [0, 1], don't sum to 1)
-
 ---
 
 ## Running Classification Examples
 
 ```bash
-git clone https://github.com/Noctillio-Ai/AutoTimm.git
-cd AutoTimm
-pip install -e ".[all]"
-
-# Run examples
 python examples/getting_started/classify_cifar10.py
 python examples/getting_started/classify_custom_folder.py
 python examples/getting_started/vit_finetuning.py

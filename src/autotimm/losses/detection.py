@@ -60,16 +60,24 @@ class FocalLoss(nn.Module):
             else:
                 targets = targets.reshape(-1)
 
+        if inputs.numel() == 0:
+            if self.reduction == "none":
+                return inputs.sum(dim=-1) * 0.0
+            return inputs.sum() * 0.0
+
         # Compute probabilities
         p = torch.sigmoid(inputs)
         num_classes = inputs.shape[-1]
 
+        valid_mask: torch.Tensor | None = None
         if targets.shape == inputs.shape:
             targets_one_hot = targets.to(dtype=inputs.dtype)
         else:
             # Filter out ignored samples (targets == -1) for index targets.
             valid_mask = targets >= 0
             if not valid_mask.any():
+                if self.reduction == "none":
+                    return inputs.sum(dim=-1) * 0.0
                 return inputs.sum() * 0.0
             inputs = inputs[valid_mask]
             p = p[valid_mask]
@@ -98,6 +106,12 @@ class FocalLoss(nn.Module):
             return focal_loss.mean()
         elif self.reduction == "sum":
             return focal_loss.sum()
+        if valid_mask is not None:
+            out = torch.zeros(
+                valid_mask.shape, dtype=focal_loss.dtype, device=focal_loss.device
+            )
+            out[valid_mask] = focal_loss
+            return out
         return focal_loss
 
 
@@ -169,8 +183,12 @@ class GIoULoss(nn.Module):
         inter_area = inter_w * inter_h
 
         # Areas
-        area1 = (boxes1[:, 2] - boxes1[:, 0]) * (boxes1[:, 3] - boxes1[:, 1])
-        area2 = (boxes2[:, 2] - boxes2[:, 0]) * (boxes2[:, 3] - boxes2[:, 1])
+        area1 = (boxes1[:, 2] - boxes1[:, 0]).clamp(min=0) * (
+            boxes1[:, 3] - boxes1[:, 1]
+        ).clamp(min=0)
+        area2 = (boxes2[:, 2] - boxes2[:, 0]).clamp(min=0) * (
+            boxes2[:, 3] - boxes2[:, 1]
+        ).clamp(min=0)
 
         # Union
         union_area = area1 + area2 - inter_area
@@ -184,7 +202,9 @@ class GIoULoss(nn.Module):
         enclose_x2 = torch.max(boxes1[:, 2], boxes2[:, 2])
         enclose_y2 = torch.max(boxes1[:, 3], boxes2[:, 3])
 
-        enclose_area = (enclose_x2 - enclose_x1) * (enclose_y2 - enclose_y1)
+        enclose_area = (enclose_x2 - enclose_x1).clamp(min=0) * (
+            enclose_y2 - enclose_y1
+        ).clamp(min=0)
 
         # GIoU
         giou = iou - (enclose_area - union_area) / enclose_area.clamp(min=self.eps)
@@ -220,15 +240,17 @@ class CenternessLoss(nn.Module):
             BCE loss value.
         """
         if pred.numel() == 0:
+            if self.reduction == "none":
+                return pred.reshape(-1) * 0.0
             return pred.sum() * 0.0
 
-        pred = pred.view(-1)
-        target = target.view(-1)
+        pred = pred.reshape(-1)
+        target = target.reshape(-1)
 
         loss = F.binary_cross_entropy_with_logits(pred, target, reduction="none")
 
         if weights is not None:
-            weights = weights.view(-1)
+            weights = weights.reshape(-1)
             loss = loss * weights
 
         if self.reduction == "mean":
@@ -277,8 +299,10 @@ class FCOSLoss(nn.Module):
         self.reg_weight = reg_weight
         self.centerness_weight = centerness_weight
 
-        self.focal_loss = FocalLoss(alpha=focal_alpha, gamma=focal_gamma)
-        self.centerness_loss = CenternessLoss()
+        self.focal_loss = FocalLoss(
+            alpha=focal_alpha, gamma=focal_gamma, reduction="sum"
+        )
+        self.centerness_loss = CenternessLoss(reduction="sum")
 
     def forward(
         self,
@@ -302,9 +326,18 @@ class FCOSLoss(nn.Module):
         Returns:
             Dict with 'cls_loss', 'reg_loss', 'centerness_loss', and 'total_loss'.
         """
-        total_cls_loss = 0.0
-        total_reg_loss = 0.0
-        total_centerness_loss = 0.0
+        if len(cls_preds) == 0:
+            zero = torch.tensor(0.0)
+            return {
+                "cls_loss": zero,
+                "reg_loss": zero,
+                "centerness_loss": zero,
+                "total_loss": zero,
+            }
+
+        total_cls_loss = cls_preds[0].sum() * 0.0
+        total_reg_loss = reg_preds[0].sum() * 0.0
+        total_centerness_loss = centerness_preds[0].sum() * 0.0
         num_pos = 0
 
         for level_idx in range(len(cls_preds)):
@@ -315,21 +348,31 @@ class FCOSLoss(nn.Module):
             reg_target = reg_targets[level_idx]
             centerness_target = centerness_targets[level_idx]
 
-            # Classification loss (all locations)
-            total_cls_loss = total_cls_loss + self.focal_loss(cls_pred, cls_target)
+            # Convert integer cls_target [B, H, W] (-1 = background, 0..C-1 = foreground)
+            # into dense binary multi-label targets [B, C, H, W] so background
+            # locations contribute negative classification loss.
+            if cls_target.shape == cls_pred.shape:
+                dense_cls_target = cls_target
+                pos_mask = cls_target.any(dim=1)
+            else:
+                pos_mask = cls_target >= 0
+                dense_cls_target = torch.zeros_like(cls_pred)
+                if pos_mask.any():
+                    b_idx, h_idx, w_idx = torch.where(pos_mask)
+                    dense_cls_target[
+                        b_idx, cls_target[pos_mask].long(), h_idx, w_idx
+                    ] = 1.0
 
-            # Find positive samples (cls_target >= 0 and not background)
-            # Background is typically the last class or handled via -1
-            pos_mask = cls_target >= 0
+            # Classification loss (all locations, including background)
+            total_cls_loss = total_cls_loss + self.focal_loss(
+                cls_pred, dense_cls_target
+            )
 
             if pos_mask.any():
                 # Regression loss (positive samples only)
                 pos_reg_pred = reg_pred.permute(0, 2, 3, 1)[pos_mask]  # [N_pos, 4]
                 pos_reg_target = reg_target.permute(0, 2, 3, 1)[pos_mask]  # [N_pos, 4]
 
-                # Convert LTRB distances to boxes for GIoU
-                # This requires knowing the grid locations - simplified here
-                # In practice, you'd compute boxes from distances + grid centers
                 total_reg_loss = total_reg_loss + self._compute_reg_loss(
                     pos_reg_pred, pos_reg_target
                 )
@@ -341,12 +384,12 @@ class FCOSLoss(nn.Module):
                     pos_centerness_pred, pos_centerness_target
                 )
 
-                num_pos += pos_mask.sum()
+                num_pos += int(pos_mask.sum().item())
 
         # Normalize by number of positive samples
         num_pos = max(num_pos, 1)
 
-        cls_loss = self.cls_weight * total_cls_loss
+        cls_loss = self.cls_weight * total_cls_loss / num_pos
         reg_loss = self.reg_weight * total_reg_loss / num_pos
         centerness_loss = self.centerness_weight * total_centerness_loss / num_pos
         total_loss = cls_loss + reg_loss + centerness_loss
@@ -366,24 +409,27 @@ class FCOSLoss(nn.Module):
         For FCOS, predictions are (left, top, right, bottom) distances.
         We can compute IoU loss directly from these.
         """
+        pred = pred.clamp(min=0.0)
+        target = target.clamp(min=0.0)
+
         # Compute areas from LTRB distances
         pred_area = (pred[:, 0] + pred[:, 2]) * (pred[:, 1] + pred[:, 3])
         target_area = (target[:, 0] + target[:, 2]) * (target[:, 1] + target[:, 3])
 
         # Intersection
-        inter_w = torch.min(pred[:, 0], target[:, 0]) + torch.min(
-            pred[:, 2], target[:, 2]
-        )
-        inter_h = torch.min(pred[:, 1], target[:, 1]) + torch.min(
-            pred[:, 3], target[:, 3]
-        )
+        inter_w = (
+            torch.min(pred[:, 0], target[:, 0]) + torch.min(pred[:, 2], target[:, 2])
+        ).clamp(min=0.0)
+        inter_h = (
+            torch.min(pred[:, 1], target[:, 1]) + torch.min(pred[:, 3], target[:, 3])
+        ).clamp(min=0.0)
         inter_area = inter_w * inter_h
 
         # Union
         union_area = pred_area + target_area - inter_area
 
         # IoU loss
-        iou = inter_area / union_area.clamp(min=1e-7)
-        loss = -torch.log(iou.clamp(min=1e-7))
+        iou = (inter_area / union_area.clamp(min=1e-7)).clamp(min=1e-7, max=1.0)
+        loss = -torch.log(iou)
 
         return loss.sum()

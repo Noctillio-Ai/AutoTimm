@@ -41,16 +41,19 @@ metrics = [
     ),
 ]
 
-# Model
+# Model (pass metrics="default" or omit metrics for automatic mask mAP on val/test)
 model = InstanceSegmentor(
     backbone="resnet50",
     num_classes=80,
-    metrics=metrics,
+    metrics="default",  # or pass the explicit `metrics` list above
     lr=1e-4,
     mask_loss_weight=1.0,
 )
 
-# Train
+# Inspect parameters & shapes before training
+print(model.summary(input_size=640)["formatted"])
+
+# Train (class_names, image_size, and data_config are auto-embedded into hparams)
 trainer = AutoTrainer(max_epochs=12)
 trainer.fit(model, datamodule=data)
 ```
@@ -63,6 +66,7 @@ InstanceSegmentor uses the same FCOS detection head as ObjectDetector:
 - Classification head (80 classes for COCO)
 - Bounding box regression head
 - Centerness head
+- **4-stage backbone support**: 4-stage backbones (`convnext_*`, `swin_*`) work out of the box — AutoTimm automatically adapts `out_indices` to `(1, 2, 3)` when needed while respecting any explicit `FeatureBackboneConfig.out_indices`.
 
 ### Mask Branch
 
@@ -224,27 +228,16 @@ MetricConfig(
 
 ### Predict on Images
 
+`model.predict()` accepts a `PIL.Image`, `np.ndarray`, `str` / `Path`, `torch.Tensor`, or a list of images directly, running in temporary eval + inference mode without altering `model.training`:
+
 ```python
-import torch
-from PIL import Image
-from torchvision import transforms as T
+from autotimm import InstanceSegmentor
 
-# Load model
-model = InstanceSegmentor.load_from_checkpoint("best_model.ckpt", compile_model=False)
-model.eval()
+# Load model (compiled checkpoints load cleanly without compile_model=False)
+model = InstanceSegmentor.load_from_checkpoint("best_model.ckpt")
 
-# Preprocess image
-image = Image.open("test.jpg")
-transform = T.Compose([
-    T.Resize((640, 640)),
-    T.ToTensor(),
-    T.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
-])
-image_tensor = transform(image).unsqueeze(0)
-
-# Predict
-with torch.inference_mode():
-    predictions = model.predict(image_tensor)
+# Direct prediction on image path, PIL Image, numpy array, or tensor
+predictions = model.predict("test.jpg")
 
 # predictions is a list of dicts, one per image:
 # {
@@ -324,17 +317,25 @@ model = InstanceSegmentor(
 )
 ```
 
-### Custom Optimizer
+### Custom Optimizer, Scheduler & Fine-Tuning
+
+`InstanceSegmentor` supports all PyTorch & timm optimizers/schedulers, custom classes/callables/dicts, differential learning rates (`backbone_lr_mult`), layer-wise LR decay (`layer_decay`), linear warmup (`warmup_epochs`, `warmup_start_factor`), and `GradualUnfreezeCallback`:
 
 ```python
 model = InstanceSegmentor(
-    backbone="resnet50",
+    backbone="swin_tiny_patch4_window7_224",
     num_classes=80,
     optimizer="adamw",
-    lr=1e-4,
-    weight_decay=1e-5,
+    lr=2e-4,
+    weight_decay=0.05,
+    backbone_lr_mult=0.1,
+    layer_decay=0.75,
+    scheduler="cosine",
+    warmup_epochs=2,
 )
 ```
+
+See [Metrics, Optimizers & LR Schedulers](../training/optimizers-schedulers-metrics.md) and [Fine-Tuning & Training Vision Transformers](../guides/transformer-training.md) for complete reference and recipes.
 
 ### Detection Parameters
 
@@ -350,13 +351,14 @@ model = InstanceSegmentor(
 
 ### torch.compile (PyTorch 2.0+)
 
-**Enabled by default** for faster training and inference:
+**Enabled by default** (`compile_model=True`) for faster training and inference. Use `compile_model="auto"` to compile when supported and silently skip on unsupported platforms (MPS/Windows) or compile errors:
 
 ```python
-# Default: torch.compile enabled
+# Default: torch.compile enabled (or use compile_model="auto")
 model = InstanceSegmentor(
     backbone="resnet50",
     num_classes=80,
+    compile_model="auto",
 )
 
 # Disable if needed
@@ -375,6 +377,8 @@ model = InstanceSegmentor(
 ```
 
 **What gets compiled:** Backbone + FPN + Detection Head + Mask Head
+
+**Portable Checkpoints:** `_orig_mod.` prefixes are automatically stripped on save and adapted on load across compiled and uncompiled models.
 
 See [ImageClassifier](image-classifier.md#performance-optimization) for compile mode details.
 
@@ -501,4 +505,6 @@ For instance segmentation issues, see the [Troubleshooting Overview](../../troub
 
 ## API Reference
 
-See [InstanceSegmentor API](../../api/segmentation.md#instancesegmentor) for complete parameter documentation.
+- [InstanceSegmentor API](../../api/segmentation.md#instancesegmentor) — Complete parameter documentation
+- [Metrics, Optimizers & LR Schedulers](../training/optimizers-schedulers-metrics.md) — All built-in and custom metrics, optimizers, and schedulers
+- [Fine-Tuning & Training Vision Transformers](../guides/transformer-training.md) — Transformer fine-tuning with `backbone_lr_mult`, `layer_decay`, `warmup_epochs`, and `GradualUnfreezeCallback`

@@ -14,6 +14,11 @@ from autotimm.core.backbone import (
     list_backbones,
     list_hf_hub_backbones,
 )
+from autotimm.core.image_utils import (
+    tensor_to_numpy_image,
+    to_rgb_pil,
+    to_rgb_uint8_numpy,
+)
 from autotimm.core.loggers import LoggerConfig, LoggerManager
 from autotimm.core.logging import log_table, logger
 from autotimm.core.metrics import LoggingConfig, MetricConfig, MetricManager
@@ -48,4 +53,7 @@ __all__ = [
     "log_table",
     "logger",
     "seed_everything",
+    "tensor_to_numpy_image",
+    "to_rgb_pil",
+    "to_rgb_uint8_numpy",
 ]

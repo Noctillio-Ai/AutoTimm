@@ -38,19 +38,24 @@ data = DetectionDataModule(num_workers=2, ...)
 
 ## YOLOX Poor Performance
 
-**Solution:** Use official settings:
+**Solution:** Use official pretrained weights (especially on small datasets) and official training settings. AutoTimm's `YOLOXPAFPN` matches official Megvii checkpoints directly for `yolox-tiny`, `yolox-s`, `yolox-m`, `yolox-l`, and `yolox-x` (not available for `yolox-nano`):
 
 ```python
 model = YOLOXDetector(
     model_name="yolox-s",
-    lr=0.01,              # Official LR
-    optimizer="sgd",      # SGD, not AdamW
-    scheduler="yolox",    # YOLOX scheduler
-    total_epochs=300,     # Full training
+    num_classes=80,
+    pretrained=True,      # Load official Megvii COCO backbone & PAFPN weights
+    lr=0.01,              # Official LR for batch size 64 (scale linearly for smaller batches)
+    optimizer="sgd",      # Also supports "adam", "adamw", "rmsprop", or custom dict
+    scheduler="yolox",    # YOLOX scheduler (keep total_epochs == trainer max_epochs)
+    total_epochs=300,
 )
 
 data = DetectionDataModule(batch_size=64, ...)  # Proper batch size
 ```
+
+!!! note "Multi-GPU DDP"
+    `YOLOXHead` allocates per-level learnable `scales` matching `len(strides)` (3 for `YOLOXDetector`), so DDP training works without unused-parameter errors.
 
 ## Related Issues
 

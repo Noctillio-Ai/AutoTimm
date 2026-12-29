@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import getpass
+from collections.abc import Callable
 from typing import Any
 
 import pytorch_lightning as pl
@@ -22,11 +23,29 @@ from autotimm.data.transform_config import TransformConfig
 from autotimm.heads import DeepLabV3PlusHead, FCNHead
 from autotimm.losses import get_loss_registry
 from autotimm.losses.segmentation import CombinedSegmentationLoss, DiceLoss
+from autotimm.tasks._utils import (
+    CompiledCheckpointMixin,
+    _apply_torch_compile,
+    _resolve_metrics_arg,
+    _sanitize_component_hparam,
+    _sanitize_hparam_kwargs,
+    _temporary_eval_mode,
+    _validate_compile_model,
+    _validate_finetuning_args,
+    build_param_groups,
+    create_optimizer,
+    create_scheduler,
+)
 from autotimm.tasks.backbone_freeze_mixin import BackboneFreezeMixin
 from autotimm.tasks.preprocessing_mixin import PreprocessingMixin
 
 
-class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningModule):
+class SemanticSegmentor(
+    PreprocessingMixin,
+    BackboneFreezeMixin,
+    CompiledCheckpointMixin,
+    pl.LightningModule,
+):
     """End-to-end semantic segmentation model backed by a timm backbone.
 
     Parameters:
@@ -43,17 +62,23 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         ce_weight: Weight for cross-entropy loss when using 'combined' loss (default: 1.0).
         ignore_index: Index to ignore in loss computation (default: 255).
         class_weights: Optional per-class weights for CE loss.
-        metrics: A :class:`MetricManager` instance or list of :class:`MetricConfig`
-            objects. Required - no default metrics are provided.
+        metrics: A :class:`MetricManager` instance, list of :class:`MetricConfig`
+            objects, ``"default"`` for sensible segmentation defaults
+            (multiclass ``JaccardIndex`` IoU), or ``None`` (no metrics).
         logging_config: Optional :class:`LoggingConfig` for enhanced logging.
         transform_config: Optional :class:`TransformConfig` for unified transform
             configuration. When provided, enables the ``preprocess()`` method
             for inference-time preprocessing using model-specific normalization.
         lr: Learning rate.
         weight_decay: Weight decay for optimizer.
-        optimizer: Optimizer name or dict with 'class' and 'params' keys.
+        optimizer: Optimizer name (any ``torch.optim`` or ``timm.optim`` optimizer),
+            dict with ``"class"`` and ``"params"`` keys, an ``Optimizer`` subclass,
+            or a factory callable ``fn(params) -> Optimizer``.
         optimizer_kwargs: Additional kwargs for the optimizer.
-        scheduler: Scheduler name, dict with 'class' and 'params' keys, or None.
+        scheduler: Scheduler name (built-in or any ``torch.optim.lr_scheduler`` /
+            ``timm.scheduler`` class name), dict with ``"class"`` and ``"params"``
+            keys, a scheduler class, a factory callable ``fn(optimizer) -> Scheduler``,
+            or ``None``.
         scheduler_kwargs: Extra kwargs forwarded to the LR scheduler.
         freeze_backbone: If ``True``, the pretrained backbone is frozen
             (``requires_grad=False`` and kept in eval mode) so only the task
@@ -61,8 +86,10 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
             Swin, DeiT, ...) to avoid catastrophic forgetting. Can be toggled
             later via ``model.unfreeze_backbone()`` or
             ``model.freeze_backbone = True/False``.
-        compile_model: If ``True`` (default), apply ``torch.compile()`` to the backbone and head
-            for faster inference and training. Requires PyTorch 2.0+.
+        compile_model: Whether to apply ``torch.compile()`` to the backbone and head.
+            Accepts ``True`` (default), ``False``, or ``"auto"`` (compile when
+            supported, silently skip on MPS/Windows or on compile errors).
+            Requires PyTorch 2.0+.
         compile_kwargs: Optional dict of kwargs to pass to ``torch.compile()``.
             Common options: ``mode`` (``"default"``, ``"reduce-overhead"``, ``"max-autotune"``),
             ``fullgraph`` (``True``/``False``), ``dynamic`` (``True``/``False``).
@@ -70,6 +97,13 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
             Default is ``42`` for reproducible results.
         deterministic: If ``True`` (default), enables deterministic algorithms in PyTorch for full
             reproducibility (may impact performance). Set to ``False`` for faster training.
+        backbone_lr_mult: Learning rate multiplier applied to backbone parameters
+            relative to ``lr`` (default ``1.0``). Must be ``> 0``.
+        layer_decay: Optional layer-wise learning rate decay factor in ``(0.0, 1.0]``
+            for progressive decay from top layers to shallow layers (default ``None``).
+        warmup_epochs: Number of linear LR warmup epochs (default ``0``, disabled).
+        warmup_start_factor: Initial LR multiplier at the start of warmup in
+            ``(0.0, 1.0]`` (default ``0.01``).
 
     Example:
         >>> model = SemanticSegmentor(
@@ -102,21 +136,40 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         ce_weight: float = 1.0,
         ignore_index: int = 255,
         class_weights: torch.Tensor | None = None,
-        metrics: MetricManager | list[MetricConfig] | None = None,
+        metrics: MetricManager | list[MetricConfig] | str | None = None,
         logging_config: LoggingConfig | None = None,
         transform_config: TransformConfig | None = None,
         lr: float = 1e-4,
         weight_decay: float = 1e-4,
-        optimizer: str | dict[str, Any] = "adamw",
+        optimizer: (
+            str
+            | dict[str, Any]
+            | type[torch.optim.Optimizer]
+            | Callable[..., torch.optim.Optimizer]
+        ) = "adamw",
         optimizer_kwargs: dict[str, Any] | None = None,
-        scheduler: str | dict[str, Any] | None = "cosine",
+        scheduler: (
+            str | dict[str, Any] | type[Any] | Callable[..., Any] | None
+        ) = "cosine",
         scheduler_kwargs: dict[str, Any] | None = None,
         freeze_backbone: bool = False,
-        compile_model: bool = True,
+        compile_model: bool | str = True,
         compile_kwargs: dict[str, Any] | None = None,
         seed: int | None = None,
         deterministic: bool = True,
+        backbone_lr_mult: float = 1.0,
+        layer_decay: float | None = None,
+        warmup_epochs: int = 0,
+        warmup_start_factor: float = 0.01,
     ):
+        _validate_compile_model(compile_model)
+        _validate_finetuning_args(
+            backbone_lr_mult=backbone_lr_mult,
+            layer_decay=layer_decay,
+            warmup_epochs=warmup_epochs,
+            warmup_start_factor=warmup_start_factor,
+        )
+
         # Seed for reproducibility
         if seed is not None:
             seed_everything(seed, deterministic=deterministic)
@@ -138,6 +191,15 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         else:
             backbone = str(backbone)
             backbone_cfg = backbone
+
+        optimizer_input = optimizer
+        optimizer_kwargs_input = optimizer_kwargs
+        scheduler_input = scheduler
+        scheduler_kwargs_input = scheduler_kwargs
+        optimizer = _sanitize_component_hparam(optimizer, default="adamw")
+        optimizer_kwargs = _sanitize_hparam_kwargs(optimizer_kwargs)
+        scheduler = _sanitize_component_hparam(scheduler, default=None)
+        scheduler_kwargs = _sanitize_hparam_kwargs(scheduler_kwargs)
 
         super().__init__()
         self.save_hyperparameters(
@@ -185,19 +247,38 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
 
         # Priority: loss_fn > loss_type (for backward compatibility)
         if loss_fn is not None:
+            if loss_type != "combined":
+                import warnings
+
+                warnings.warn(
+                    f"Both loss_fn={loss_fn!r} and loss_type={loss_type!r} were "
+                    "provided to SemanticSegmentor. loss_fn takes precedence "
+                    "and loss_type will be ignored.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             # Use provided loss function
             if isinstance(loss_fn, str):
-                # Get from registry
+                # Get from registry, resolving aliases first so kwargs match
                 registry = get_loss_registry()
-                # Prepare kwargs for loss instantiation
-                loss_kwargs = {"ignore_index": ignore_index}
-                if loss_fn in ["dice", "tversky", "combined_segmentation"]:
+                resolved_loss_fn = registry._aliases.get(loss_fn, loss_fn)
+                loss_kwargs: dict[str, Any] = {}
+                if resolved_loss_fn in [
+                    "cross_entropy",
+                    "dice",
+                    "tversky",
+                    "focal_pixelwise",
+                    "combined_segmentation",
+                    "nll",
+                ]:
+                    loss_kwargs["ignore_index"] = ignore_index
+                if resolved_loss_fn in ["dice", "tversky", "combined_segmentation"]:
                     loss_kwargs["num_classes"] = num_classes
-                if loss_fn == "combined_segmentation":
+                if resolved_loss_fn == "combined_segmentation":
                     loss_kwargs["ce_weight"] = ce_weight
                     loss_kwargs["dice_weight"] = dice_weight
                     loss_kwargs["class_weights"] = class_weights
-                elif loss_fn == "cross_entropy" and class_weights is not None:
+                elif resolved_loss_fn == "cross_entropy" and class_weights is not None:
                     loss_kwargs["weight"] = class_weights
 
                 self.criterion = registry.get_loss(loss_fn, **loss_kwargs)
@@ -242,6 +323,9 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
                     )
 
         # Initialize metrics from config
+        metrics = _resolve_metrics_arg(
+            metrics, "segmentation", ignore_index=ignore_index
+        )
         if metrics is None:
             # Create empty metric dicts if no metrics provided
             from torch.nn import ModuleDict
@@ -274,47 +358,28 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         # Store hyperparameters
         self._lr = lr
         self._weight_decay = weight_decay
-        self._optimizer = optimizer
-        self._optimizer_kwargs = optimizer_kwargs or {}
-        self._scheduler = scheduler
-        self._scheduler_kwargs = scheduler_kwargs or {}
+        self._optimizer = optimizer_input
+        self._optimizer_kwargs = optimizer_kwargs_input or {}
+        self._scheduler = scheduler_input
+        self._scheduler_kwargs = scheduler_kwargs_input or {}
         self._num_classes = num_classes
+        self._backbone_lr_mult = backbone_lr_mult
+        self._layer_decay = layer_decay
+        self._warmup_epochs = warmup_epochs
+        self._warmup_start_factor = warmup_start_factor
 
         # Freeze backbone (requires_grad=False + kept in eval mode) to preserve
         # pretrained weights and avoid catastrophic forgetting.
         self.set_backbone_frozen(freeze_backbone)
 
         # Apply torch.compile for optimization (PyTorch 2.0+)
-        # Skip on MPS — the inductor backend generates invalid Metal shaders.
-        # Skip on Windows — the inductor backend requires cl.exe (MSVC) which
-        # is typically unavailable; compilation is deferred so the try/except
-        # at init time cannot catch the error.
-        import sys as _sys
-
-        _mps_available = (
-            hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+        compiled = _apply_torch_compile(
+            {"backbone": self.backbone, "head": self.head},
+            compile_model=compile_model,
+            compile_kwargs=compile_kwargs,
         )
-        _skip_compile = _mps_available or _sys.platform == "win32"
-        if compile_model and not _skip_compile:
-            try:
-                compile_opts = compile_kwargs or {}
-                self.backbone = torch.compile(self.backbone, **compile_opts)
-                self.head = torch.compile(self.head, **compile_opts)
-            except Exception as e:
-                import warnings
-
-                warnings.warn(
-                    f"torch.compile failed: {e}. Continuing without compilation. "
-                    f"Ensure you have PyTorch 2.0+ for compile support.",
-                    stacklevel=2,
-                )
-        elif compile_kwargs is not None:
-            import warnings
-
-            warnings.warn(
-                "compile_kwargs is ignored when compile_model=False.",
-                stacklevel=2,
-            )
+        self.backbone = compiled["backbone"]
+        self.head = compiled["head"]
 
         # Setup transforms from config (PreprocessingMixin)
         self._setup_transforms(transform_config, task="segmentation")
@@ -323,15 +388,6 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
     def num_classes(self) -> int:
         """Return the number of segmentation classes."""
         return self._num_classes
-
-    def on_fit_start(self) -> None:
-        """Capture batch_size from the datamodule when training begins."""
-        if (
-            self.trainer is not None
-            and self.trainer.datamodule is not None
-            and hasattr(self.trainer.datamodule, "batch_size")
-        ):
-            self.hparams["batch_size"] = self.trainer.datamodule.batch_size
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:
         """Forward pass through backbone and head.
@@ -416,33 +472,6 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
 
         return loss
 
-    def on_before_optimizer_step(self, optimizer) -> None:
-        """Hook for gradient norm logging."""
-        if self._logging_config.log_gradient_norm:
-            grad_norm = self._compute_gradient_norm()
-            self.log("train/grad_norm", grad_norm, on_step=True, on_epoch=False)
-
-        if self._logging_config.log_weight_norm:
-            weight_norm = self._compute_weight_norm()
-            self.log("train/weight_norm", weight_norm, on_step=True, on_epoch=False)
-
-    def _compute_gradient_norm(self) -> torch.Tensor:
-        """Compute the total gradient norm across all parameters."""
-        total_norm = 0.0
-        for p in self.parameters():
-            if p.grad is not None:
-                param_norm = p.grad.data.norm(2)
-                total_norm += param_norm.item() ** 2
-        return torch.tensor(total_norm**0.5, device=self.device)
-
-    def _compute_weight_norm(self) -> torch.Tensor:
-        """Compute the total weight norm across all parameters."""
-        total_norm = 0.0
-        for p in self.parameters():
-            param_norm = p.data.norm(2)
-            total_norm += param_norm.item() ** 2
-        return torch.tensor(total_norm**0.5, device=self.device)
-
     def validation_step(self, batch: dict[str, Any], batch_idx: int) -> None:
         """Validation step.
 
@@ -515,21 +544,27 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
                         prog_bar=config.prog_bar,
                     )
 
-    def predict(
-        self, images: torch.Tensor, return_logits: bool = False
-    ) -> torch.Tensor:
+    def predict(self, images: Any, return_logits: bool = False) -> torch.Tensor:
         """Predict segmentation masks for input images.
 
         Args:
-            images: Input images [B, 3, H, W]
+            images: Input tensor ``[B, 3, H, W]`` (or ``[3, H, W]``), PIL Image,
+                numpy array, image path (``str`` / ``Path``), or a sequence thereof.
             return_logits: If True, return logits instead of class predictions
 
         Returns:
             Predicted class indices [B, H, W] or logits [B, C, H, W]
         """
-        self.eval()
-        with torch.inference_mode():
-            logits = self(images)
+        tensor = self._prepare_predict_tensor(images)
+        with _temporary_eval_mode(self), torch.inference_mode():
+            logits = self(tensor)
+            if logits.shape[-2:] != tensor.shape[-2:]:
+                logits = F.interpolate(
+                    logits,
+                    size=tensor.shape[-2:],
+                    mode="bilinear",
+                    align_corners=False,
+                )
             if return_logits:
                 return logits
             return logits.argmax(dim=1)
@@ -580,7 +615,7 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
         from autotimm.export import export_to_onnx
 
         if example_input is None:
-            example_input = torch.randn(1, 3, 224, 224)
+            example_input = torch.randn(1, 3, 224, 224, device=self.device)
 
         if save_path is None:
             import tempfile
@@ -601,7 +636,23 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
 
         Supports torch.optim, timm optimizers, and custom optimizers/schedulers.
         """
-        params = filter(lambda p: p.requires_grad, self.parameters())
+        dict_params = (
+            self._optimizer.get("params", {})
+            if isinstance(self._optimizer, dict)
+            else {}
+        )
+        base_lr = dict_params.get("lr", self._optimizer_kwargs.get("lr", self._lr))
+        weight_decay = dict_params.get(
+            "weight_decay",
+            self._optimizer_kwargs.get("weight_decay", self._weight_decay),
+        )
+        params = build_param_groups(
+            self,
+            base_lr=base_lr,
+            weight_decay=weight_decay,
+            backbone_lr_mult=self._backbone_lr_mult,
+            layer_decay=self._layer_decay,
+        )
 
         # Create optimizer
         optimizer = self._create_optimizer(params)
@@ -620,174 +671,27 @@ class SemanticSegmentor(PreprocessingMixin, BackboneFreezeMixin, pl.LightningMod
 
     def _create_optimizer(self, params) -> torch.optim.Optimizer:
         """Create optimizer from config."""
-        # Prepare base kwargs
-        opt_kwargs = {"lr": self._lr, "weight_decay": self._weight_decay}
-        opt_kwargs.update(self._optimizer_kwargs)
-
-        # Dict config: {"class": "path.to.Optimizer", "params": {...}}
-        if isinstance(self._optimizer, dict):
-            opt_class_path = self._optimizer["class"]
-            opt_params = self._optimizer.get("params", {})
-            opt_kwargs.update(opt_params)
-
-            # Import and instantiate
-            optimizer_cls = self._import_class(opt_class_path)
-            return optimizer_cls(params, **opt_kwargs)
-
-        # String name: try torch.optim first, then timm
-        optimizer_name = self._optimizer.lower()
-
-        # Torch optimizers
-        torch_optimizers = {
-            "adamw": torch.optim.AdamW,
-            "adam": torch.optim.Adam,
-            "sgd": torch.optim.SGD,
-            "rmsprop": torch.optim.RMSprop,
-            "adagrad": torch.optim.Adagrad,
-        }
-
-        if optimizer_name in torch_optimizers:
-            return torch_optimizers[optimizer_name](params, **opt_kwargs)
-
-        # Try timm optimizers (looked up lazily so a missing class only
-        # affects the optimizer that needs it)
-        try:
-            import timm.optim as timm_optim
-
-            timm_optimizer_names = {
-                "adamp": "AdamP",
-                "sgdp": "SGDP",
-                "adabelief": "AdaBelief",
-                "radam": "RAdam",
-                "lamb": "Lamb",
-                "madgrad": "MADGRAD",
-                "novograd": "NvNovoGrad",
-            }
-
-            if optimizer_name in timm_optimizer_names:
-                optimizer_cls = getattr(
-                    timm_optim, timm_optimizer_names[optimizer_name], None
-                )
-                if optimizer_cls is not None:
-                    return optimizer_cls(params, **opt_kwargs)
-        except ImportError:
-            pass
-
-        raise ValueError(
-            f"Unknown optimizer: {self._optimizer}. "
-            f"Use a torch.optim optimizer name, timm optimizer name, "
-            f"or provide a dict with 'class' and 'params' keys."
+        return create_optimizer(
+            self._optimizer,
+            params,
+            lr=self._lr,
+            weight_decay=self._weight_decay,
+            optimizer_kwargs=self._optimizer_kwargs,
         )
 
     def _create_scheduler(self, optimizer: torch.optim.Optimizer) -> dict:
         """Create scheduler config from optimizer."""
-        sched_kwargs = self._scheduler_kwargs.copy()
-        interval = sched_kwargs.pop("interval", "step")
-        frequency = sched_kwargs.pop("frequency", 1)
-
-        # Dict config: {"class": "path.to.Scheduler", "params": {...}}
-        if isinstance(self._scheduler, dict):
-            sched_class_path = self._scheduler["class"]
-            sched_params = self._scheduler.get("params", {})
-            sched_kwargs.update(sched_params)
-
-            scheduler_cls = self._import_class(sched_class_path)
-            scheduler = scheduler_cls(optimizer, **sched_kwargs)
-
-            return {
-                "scheduler": scheduler,
-                "interval": interval,
-                "frequency": frequency,
-            }
-
-        # String name: try torch schedulers first, then timm
-        scheduler_name = self._scheduler.lower()
-
-        # Torch schedulers
-        if scheduler_name == "cosine":
-            # Get T_max from kwargs, or use trainer's estimated_stepping_batches if available
-            try:
-                default_t_max = self.trainer.estimated_stepping_batches
-            except RuntimeError:
-                # Trainer not attached yet
-                default_t_max = 1000
-
-            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-                optimizer,
-                T_max=sched_kwargs.pop("T_max", default_t_max),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "step":
-            scheduler = torch.optim.lr_scheduler.StepLR(
-                optimizer,
-                step_size=sched_kwargs.pop("step_size", 30),
-                gamma=sched_kwargs.pop("gamma", 0.1),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "multistep":
-            scheduler = torch.optim.lr_scheduler.MultiStepLR(
-                optimizer,
-                milestones=sched_kwargs.pop("milestones", [30, 60, 90]),
-                gamma=sched_kwargs.pop("gamma", 0.1),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "exponential":
-            scheduler = torch.optim.lr_scheduler.ExponentialLR(
-                optimizer,
-                gamma=sched_kwargs.pop("gamma", 0.95),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "onecycle":
-            try:
-                default_total_steps = self.trainer.estimated_stepping_batches
-            except RuntimeError:
-                # Trainer not attached yet
-                default_total_steps = 1000
-
-            scheduler = torch.optim.lr_scheduler.OneCycleLR(
-                optimizer,
-                max_lr=sched_kwargs.pop("max_lr", self._lr * 10),
-                total_steps=sched_kwargs.pop("total_steps", default_total_steps),
-                **sched_kwargs,
-            )
-        elif scheduler_name == "plateau":
-            monitor = sched_kwargs.pop("monitor", "val/loss")
-            scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-                optimizer,
-                mode=sched_kwargs.pop("mode", "min"),
-                factor=sched_kwargs.pop("factor", 0.1),
-                patience=sched_kwargs.pop("patience", 10),
-                **sched_kwargs,
-            )
-            interval = "epoch"
-            return {
-                "scheduler": scheduler,
-                "monitor": monitor,
-                "interval": interval,
-                "frequency": frequency,
-            }
-        else:
-            raise ValueError(
-                f"Unknown scheduler: {self._scheduler}. "
-                f"Use a torch.optim.lr_scheduler name or provide a dict."
-            )
-
-        return {
-            "scheduler": scheduler,
-            "interval": interval,
-            "frequency": frequency,
-        }
-
-    def _import_class(self, class_path: str):
-        """Import a class from a fully qualified path."""
-        import importlib
-
-        if "." not in class_path:
-            raise ValueError(
-                f"Class path must be fully qualified (e.g., 'torch.optim.Adam'), "
-                f"got: {class_path}"
-            )
-
-        module_path, class_name = class_path.rsplit(".", 1)
-        module = importlib.import_module(module_path)
-        return getattr(module, class_name)
+        return create_scheduler(
+            self._scheduler,
+            optimizer,
+            module=self,
+            lr=self._lr,
+            scheduler_kwargs=self._scheduler_kwargs,
+            warmup_epochs=self._warmup_epochs,
+            warmup_start_factor=self._warmup_start_factor,
+            default_cosine_interval="step",
+            default_step_size=30,
+            default_milestones=(30, 60, 90),
+            default_plateau_monitor="val/loss",
+            default_plateau_mode="min",
+        )

@@ -1,15 +1,20 @@
-"""Train on a custom folder dataset using albumentations + OpenCV.
+"""[DEPRECATED] Train on a custom folder dataset using albumentations + OpenCV.
 
-When using albumentations backend with a folder dataset, images are loaded
-with OpenCV (cv2.imread) instead of PIL, and passed as RGB numpy arrays
-directly to the albumentations pipeline.
-
-This example demonstrates:
-- Custom albumentations pipeline definition
-- Using TransformConfig with custom transforms
-- Discovering available presets with list_transform_presets()
-- MetricManager for metric configuration
+.. deprecated::
+    This script is deprecated and superseded by
+    ``examples/getting_started/classify_custom_folder.py``, which demonstrates
+    ``TransformConfig`` with ``backend="albumentations"`` and ``image_backend``.
 """
+
+import warnings
+
+warnings.warn(
+    "examples/deprecated/albumentations_custom_folder.py is deprecated; "
+    "use examples/getting_started/classify_custom_folder.py with "
+    "TransformConfig and image_backend instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 import albumentations as A
 from albumentations.pytorch import ToTensorV2

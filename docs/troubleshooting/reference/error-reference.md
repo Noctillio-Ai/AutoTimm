@@ -10,6 +10,7 @@ Quick reference for common error messages and solutions.
 |-------|--------------|----------|
 | `RuntimeError: CUDA out of memory` | Batch size too large | Reduce batch size, use gradient accumulation |
 | `RuntimeError: CUDA error: device-side assert` | Invalid tensor values | Check labels are in valid range |
+| `ValueError: Incompatible model and datamodule` | `num_classes` or `ignore_index` mismatch | Match `num_classes` / `ignore_index` between model and datamodule |
 | `ValueError: Expected input batch_size to match target batch_size` | Mismatched batch dimensions | Check data loader output shapes |
 | `RuntimeError: Given groups=1, weight of size [X], expected input[Y]` | Wrong input channels | Check image channels (RGB vs grayscale) |
 | `IndexError: index out of range` | Label exceeds num_classes | Verify num_classes matches actual labels |

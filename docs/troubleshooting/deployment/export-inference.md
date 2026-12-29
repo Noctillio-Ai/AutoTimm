@@ -8,30 +8,45 @@ Problems with model export and inference.
 
 ## ONNX Export Failures
 
+AutoTimm's `export_to_onnx()` and `export_to_torchscript()` automatically unwrap `torch.compile` (`_orig_mod`) wrappers, support both `ObjectDetector(detection_arch="fcos")` and `ObjectDetector(detection_arch="yolox")`, and embed model metadata readable via `load_export_metadata()`.
+
 ```python
 import autotimm as at  # recommended alias
-from autotimm import ImageClassifier, export_to_onnx
+from autotimm import ImageClassifier, export_to_onnx, load_export_metadata
 import torch
 
-# 1. Use AutoTimm's export function (handles Lightning modules automatically)
-model = ImageClassifier.load_from_checkpoint("checkpoint.ckpt", compile_model=False)
-model.eval()
+# 1. Load checkpoint (compiled models are unwrapped automatically during export)
+model = ImageClassifier.load_from_checkpoint("checkpoint.ckpt")
 
 example_input = torch.randn(1, 3, 224, 224)
 export_to_onnx(model, "model.onnx", example_input)
 
-# 2. Or use the convenience method
+# 2. Or use the convenience method (or CLI: `autotimm export-onnx --checkpoint ... --input-size 224`)
 model.to_onnx("model.onnx")
 
 # 3. If export fails, try a lower opset version
 export_to_onnx(model, "model.onnx", example_input, opset_version=14)
 
-# 4. Validate the export
+# 4. Validate the export (works on classification, segmentation, detection, and GPU models)
 from autotimm.export import validate_onnx_export
 is_valid = validate_onnx_export(model, "model.onnx", example_input)
 
-# 5. If ONNX export fails, try TorchScript instead
+# 5. Inspect embedded metadata
+meta = load_export_metadata("model.onnx")
+
+# 6. If ONNX export fails, try TorchScript instead
 model.to_torchscript("model.pt")
+```
+
+### TensorRT Dynamic Batch Errors
+
+When converting ONNX models with dynamic batch dimensions to TensorRT, use `autotimm-flow tensorrt-convert`, which automatically attaches an `IOptimizationProfile`:
+
+```bash
+autotimm-flow tensorrt-convert \
+    --onnx model.onnx \
+    --output model.engine \
+    --max-batch-size 8
 ```
 
 ### Missing ONNX Dependencies
@@ -118,11 +133,12 @@ model = model.half()
 **Solutions:**
 
 ```python
-# 1. Lower score threshold
-from autotimm.inference import DetectionPipeline
-pipeline = DetectionPipeline(score_threshold=0.1)
+# 1. Lower score threshold on the detector
+model.score_thresh = 0.1
+detections = model.predict("img.jpg")
 
-# 2. Check image is RGB
+# 2. Check image is RGB (model.predict() converts PIL/paths to RGB automatically)
+from PIL import Image
 image = Image.open("img.jpg").convert("RGB")
 
 # 3. Verify model classes
@@ -135,10 +151,10 @@ print(f"Model num_classes: {model.num_classes}")
 
 ```python
 # 1. Lower NMS threshold (stricter)
-model = ObjectDetector(nms_thresh=0.3)
+model = ObjectDetector(backbone="resnet50", num_classes=80, nms_thresh=0.3)
 
 # 2. Increase score threshold
-pipeline = DetectionPipeline(score_threshold=0.5)
+model.score_thresh = 0.5
 ```
 
 ### Missing Small Objects
@@ -146,22 +162,26 @@ pipeline = DetectionPipeline(score_threshold=0.5)
 **Solutions:**
 
 ```python
-# 1. Use larger image size
-pipeline = DetectionPipeline(image_size=800)
+# 1. Use larger image size in TransformConfig / DataModule
+from autotimm import TransformConfig
+model = ObjectDetector(
+    backbone="resnet50",
+    num_classes=80,
+    transform_config=TransformConfig(image_size=800),
+)
 
-# 2. Use multi-scale inference
+# 2. Lower score_thresh for evaluation
 ```
 
 ## Segmentation Inference Issues
 
 ### Mask Size Mismatch
 
-**Explanation:** AutoTimm automatically resizes masks back to original image size using NEAREST interpolation.
+**Explanation:** `SemanticSegmentor.predict()` automatically upsamples output logits/masks back to the input tensor's spatial resolution `(H, W)` using bilinear interpolation before argmax.
 
-**If still having issues:**
+**If resizing back to an original non-square image size after manual resizing:**
 
 ```python
-# Manually resize
 import cv2
 mask_resized = cv2.resize(
     mask,

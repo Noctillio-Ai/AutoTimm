@@ -1,14 +1,16 @@
-"""Train a semantic segmentation model.
+"""Train a semantic segmentation model with DeepLabV3+ or FCN.
 
 This example demonstrates:
-- Semantic segmentation with timm backbones
-- Custom dataset loading with multiple format support
-- Training with various loss functions (CE, Dice, Focal, Combined)
-- Evaluation with mIoU and pixel accuracy metrics
+- Semantic segmentation with timm backbones and DeepLabV3+ / FCN heads
+- Rectangular ``image_size`` support (``int | tuple[int, int]``, e.g., ``(384, 512)``)
+- Configurable ``image_backend`` (``"auto" | "pil" | "opencv"``)
+- Combined CE + Dice loss via ``loss_fn="combined"``
+- Concise default metrics via ``metrics="default"`` (multiclass ``JaccardIndex`` IoU)
+- Portable compilation (``compile_model="auto"``), ``model.summary()``, and
+  direct raw-image ``model.predict()``
 
 Requirements:
-- Dataset in supported format (PNG, Cityscapes, VOC, COCO)
-- albumentations (optional): pip install autotimm[albumentations]
+- Dataset in a supported format (PNG, Cityscapes, VOC, COCO, or CSV)
 
 Expected directory structure for PNG format:
     ./data/
@@ -18,13 +20,15 @@ Expected directory structure for PNG format:
       val/
         images/       # Validation images
         masks/        # Validation masks
+
+Usage:
+    python examples/computer_vision/semantic_segmentation.py
 """
 
 from autotimm import (
     AutoTrainer,
     LoggerConfig,
     LoggingConfig,
-    MetricConfig,
     SegmentationDataModule,
     SemanticSegmentor,
 )
@@ -32,92 +36,69 @@ from autotimm import (
 
 def main():
     # 1. Data - PNG format segmentation dataset
+    # image_size accepts either an int (e.g., 512) or a rectangular (height, width) tuple.
     data = SegmentationDataModule(
         data_dir="./data",
-        format="png",  # Supported: 'png', 'cityscapes', 'voc', 'coco'
-        image_size=512,
+        format="png",  # Supported: "png", "cityscapes", "voc", "coco", "csv"
+        image_size=(384, 512),  # Supports int or (height, width) tuple
         batch_size=8,
         num_workers=4,
         augmentation_preset="default",  # Options: "default", "strong", "light"
-        ignore_index=255,  # Index for ignored pixels (e.g., boundaries)
+        image_backend="auto",  # Options: "auto", "pil", "opencv"
+        ignore_index=255,
     )
 
-    # 2. Configure metrics
-    # JaccardIndex (IoU) is the standard metric for segmentation
-    metric_configs = [
-        MetricConfig(
-            name="mIoU",
-            backend="torchmetrics",
-            metric_class="JaccardIndex",
-            params={
-                "task": "multiclass",
-                "num_classes": 21,  # Adjust based on your dataset
-                "average": "macro",
-                "ignore_index": 255,
-            },
-            stages=["val", "test"],
-            prog_bar=True,
-        ),
-        MetricConfig(
-            name="pixel_acc",
-            backend="torchmetrics",
-            metric_class="Accuracy",
-            params={
-                "task": "multiclass",
-                "num_classes": 21,
-                "ignore_index": 255,
-            },
-            stages=["val", "test"],
-        ),
-    ]
-
-    # 3. Create semantic segmentation model
-    # Uses DeepLabV3+ by default with:
-    # - timm backbone (ResNet-50 by default)
-    # - ASPP module for multi-scale context
-    # - Decoder with skip connections
+    # 2. Model
+    # loss_fn="combined" is a concise alias for combined CE + Dice loss
+    # (other options: "cross_entropy", "dice", "focal_pixelwise", "tversky").
+    # metrics="default" registers multiclass JaccardIndex (logged as val/iou, test/iou).
+    # Pass a list[MetricConfig] if you also want extra metrics like pixel accuracy.
     model = SemanticSegmentor(
-        backbone="resnet50",  # Any timm backbone works
-        num_classes=21,  # Number of segmentation classes
+        backbone="resnet50",  # Any timm feature backbone works
+        num_classes=21,
         head_type="deeplabv3plus",  # Options: "deeplabv3plus", "fcn"
-        loss_fn="combined_segmentation",  # Options: "cross_entropy", "dice", "focal_pixelwise", "combined_segmentation"
-        ce_weight=1.0,  # Weight for cross-entropy loss (when using "combined_segmentation")
-        dice_weight=1.0,  # Weight for Dice loss (when using "combined_segmentation")
+        loss_fn="combined",
+        ce_weight=1.0,
+        dice_weight=1.0,
         ignore_index=255,
-        metrics=metric_configs,
+        metrics="default",
         logging_config=LoggingConfig(
             log_learning_rate=True,
             log_gradient_norm=True,
         ),
-        # Optimizer settings
         lr=1e-4,
         weight_decay=1e-4,
         optimizer="adamw",
         scheduler="cosine",
+        compile_model="auto",
     )
 
-    # 4. Train
+    print(model.summary(input_size=(384, 512))["formatted"])
+
+    # 3. Train
     trainer = AutoTrainer(
         max_epochs=100,
         accelerator="auto",
         devices=1,
-        precision="16-mixed",  # Use mixed precision for faster training
+        precision="16-mixed",
         logger=[
             LoggerConfig(
                 backend="tensorboard", params={"save_dir": "logs/semantic_seg"}
             ),
         ],
-        checkpoint_monitor="val/mIoU",
+        checkpoint_monitor="val/iou",
         checkpoint_mode="max",
     )
 
-    # Train the model
     trainer.fit(model, datamodule=data)
 
-    # Test the model
+    # 4. Evaluate
     results = trainer.test(model, datamodule=data)
-    print(f"Test mIoU: {results[0]['test/mIoU']:.4f}")
-    print(f"Test Pixel Accuracy: {results[0]['test/pixel_acc']:.4f}")
+    print(f"Test mIoU: {results[0]['test/iou']:.4f}")
+
+    # 5. Direct raw-image inference (upsamples automatically to input resolution)
+    # pred_mask = model.predict("path/to/image.jpg")  # shape [1, H, W]
+    # print("Predicted mask shape:", pred_mask.shape)
 
 
 if __name__ == "__main__":

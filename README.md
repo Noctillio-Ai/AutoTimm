@@ -91,11 +91,14 @@ Whether you're training an image classifier, an object detector, or a segmentati
 
 ### Smart Training
 
-- **Auto-tuning** — automatic LR and batch size discovery
-- **torch.compile** — PyTorch 2.6+ optimization enabled by default
+- **Auto-tuning** — automatic LR and batch size discovery + upfront `validate_compatibility()` checks
+- **Transformer fine-tuning** — `freeze_backbone`, `backbone_lr_mult`, `layer_decay`, `warmup_epochs`, and single-run `GradualUnfreezeCallback` across all 5 tasks
+- **Full optimization & metrics control** — all PyTorch & timm optimizers/schedulers, `metrics="default"`, plus custom metrics, optimizers, and schedulers (path, class, callable, or instance)
+- **torch.compile** — PyTorch 2.6+ optimization (`compile_model=True`, `False`, or `"auto"`) with portable compiled checkpoints
+- **Task ergonomics** — `model.summary()` and raw-image `model.predict()`
 - **Reproducibility** — deterministic seeding across Python, NumPy, PyTorch
-- **Mixed precision** — 16-bit and bf16 training out of the box
-- **Multi-GPU** — distributed training with zero config
+- **Mixed precision & Multi-GPU** — 16-bit/bf16 and distributed training with zero config
+- **Typed package** — PEP 561 `py.typed` marker for IDE autocomplete and static type checkers
 
 </td>
 </tr>
@@ -104,21 +107,22 @@ Whether you're training an image classifier, an object detector, or a segmentati
 
 ### Interpretation & Export
 
-- **6 explanation methods** — GradCAM, GradCAM++, Integrated Gradients, SmoothGrad, Attention Rollout, Attention Flow
+- **6 explanation methods** — GradCAM, GradCAM++, Integrated Gradients, SmoothGrad, Attention Rollout, Attention Flow (with context-manager hook cleanup)
 - **6 quality metrics** — faithfulness, sensitivity, localization, sanity checks
 - **Interactive visualizations** — Plotly-powered HTML reports
-- **Model export** — TorchScript (.pt) and ONNX (.onnx) for production
+- **Self-describing export** — TorchScript (`.pt`) and ONNX (`.onnx`) with embedded metadata readable via `load_export_metadata()`
 
 </td>
 <td width="50%" valign="top">
 
 ### Data & Integration
 
-- **Flexible data loading** — folder structure, COCO JSON, CSV, HuggingFace datasets
-- **Smart transforms** — AI-powered backend selection, unified TransformConfig
+- **Flexible data loading** — folder structure, COCO JSON, CSV, built-in datasets (CIFAR, MNIST, FashionMNIST)
+- **Explicit image decoding & rectangular sizes** — `image_backend` (`"auto"`, `"pil"`, `"opencv"`) and rectangular `image_size=(H, W)` across all DataModules
+- **Smart transforms** — AI-powered backend selection, unified `TransformConfig`
 - **HuggingFace Hub** — load models with `hf-hub:` prefix
 - **Multi-logger** — TensorBoard, MLflow, W&B, CSV simultaneously
-- **CLI** — YAML-driven training from the command line
+- **Unified CLI** — `autotimm fit/validate/test/predict`, `export-onnx`, `export-jit`, and `interpret`
 
 </td>
 </tr>
@@ -158,6 +162,7 @@ pip install autotimm
 pip install autotimm[tensorboard]  # TensorBoard
 pip install autotimm[wandb]        # Weights & Biases
 pip install autotimm[mlflow]       # MLflow
+pip install autotimm[coco]         # COCO instance segmentation (pycocotools)
 pip install autotimm[onnx]         # ONNX export (onnx + onnxruntime + onnxscript)
 pip install autotimm[all]          # Everything
 ```
@@ -170,45 +175,52 @@ pip install autotimm[all]          # Everything
 
 ```python
 import autotimm as at  # recommended alias
-from autotimm import AutoTrainer, ImageClassifier, ImageDataModule, MetricConfig
+from autotimm import AutoTrainer, ImageClassifier, ImageDataModule
 
-# Data
+# Data (square int or rectangular (H, W) tuple; choose image_backend="auto"|"pil"|"opencv")
 data = ImageDataModule(
     data_dir="./data",
     dataset_name="CIFAR10",
     image_size=224,
     batch_size=64,
+    image_backend="auto",  # "pil" with torchvision, "opencv" with albumentations
 )
 
-# Metrics
-metrics = [
-    MetricConfig(
-        name="accuracy",
-        backend="torchmetrics",
-        metric_class="Accuracy",
-        params={"task": "multiclass"},
-        stages=["train", "val", "test"],
-        prog_bar=True,
-    )
-]
+# Model — use metrics="default" (or pass explicit MetricConfig objects)
+# Try efficientnet_b0, vit_base_patch16_224, hf-hub:timm/resnet50.a1_in1k, etc.
+model = ImageClassifier(
+    backbone="resnet18",
+    num_classes=10,
+    metrics="default",  # Accuracy + macro F1 across train/val/test
+    lr=1e-3,
+    compile_model="auto",  # Compiles when supported, skips silently on MPS/Windows
+)
 
-# Model — try efficientnet_b0, vit_base_patch16_224, hf-hub:timm/resnet50.a1_in1k, etc.
-model = ImageClassifier(backbone="resnet18", num_classes=10, metrics=metrics, lr=1e-3)
+# Inspect parameters & verify output shapes with a dry run
+print(model.summary()["formatted"])
 
-# Train with auto-tuning (finds optimal LR and batch size automatically)
+# Train with auto-tuning (automatically validates model/datamodule compatibility)
 trainer = AutoTrainer(max_epochs=10)
 trainer.fit(model, datamodule=data)
+
+# Run inference directly on a file path, PIL Image, numpy array, or list
+probs = model.predict("cat.jpg", return_probs=True)
 ```
 
 > **Auto-tuning is enabled by default.** Disable with `tuner_config=False` for manual control.
 
 ### Command-Line Interface
 
-Train from YAML configs — no Python scripts needed:
+Train, evaluate, export, and interpret from a single unified `autotimm` CLI:
 
 ```bash
 autotimm fit --config config.yaml
+autotimm validate --config config.yaml --ckpt_path best.ckpt
 autotimm test --config config.yaml --ckpt_path best.ckpt
+autotimm predict --config config.yaml --ckpt_path best.ckpt
+autotimm export-onnx --checkpoint best.ckpt --output model.onnx
+autotimm export-jit --checkpoint best.ckpt --output model.pt
+autotimm interpret --checkpoint best.ckpt --image sample.jpg --output-dir ./interpretations
 ```
 
 ```yaml
@@ -277,21 +289,34 @@ model = SemanticSegmentor(
     backbone="resnet50",
     num_classes=19,
     head_type="deeplabv3plus",
-    loss_type="combined",  # CE + Dice for better boundaries
+    loss_fn="combined",  # CE + Dice for better boundaries
+    metrics="default",   # mIoU (JaccardIndex) on val/test
 )
 
-data = SegmentationDataModule(data_dir="./cityscapes", format="cityscapes", image_size=512)
+data = SegmentationDataModule(
+    data_dir="./cityscapes",
+    format="cityscapes",
+    image_size=(512, 1024),  # Square int or rectangular (H, W)
+    image_backend="pil",     # Explicit RGB decoder ("auto", "pil", or "opencv")
+)
 
 trainer = AutoTrainer(max_epochs=100)
 trainer.fit(model, datamodule=data)
 ```
+
+> **Note:** Semantic segmentation masks always decode via PIL so indexed-color (palettized) PNG masks such as Pascal VOC preserve exact class IDs, regardless of `image_backend`.
 
 ### Instance Segmentation
 
 ```python
 from autotimm import InstanceSegmentor, InstanceSegmentationDataModule
 
-model = InstanceSegmentor(backbone="resnet50", num_classes=80, mask_loss_weight=1.0)
+model = InstanceSegmentor(
+    backbone="resnet50",
+    num_classes=80,
+    mask_loss_weight=1.0,
+    metrics="default",  # mask mAP on val/test
+)
 
 trainer = AutoTrainer(max_epochs=100)
 trainer.fit(model, datamodule=InstanceSegmentationDataModule(data_dir="./coco"))
@@ -300,11 +325,15 @@ trainer.fit(model, datamodule=InstanceSegmentationDataModule(data_dir="./coco"))
 ### Multi-Label Classification
 
 ```python
-from autotimm import ImageClassifier, MultiLabelImageDataModule, MetricConfig
+from autotimm import ImageClassifier, MultiLabelImageDataModule
 
 data = MultiLabelImageDataModule(
-    train_csv="train.csv", image_dir="./images", val_csv="val.csv",
-    image_size=224, batch_size=32,
+    train_csv="train.csv",
+    image_dir="./images",
+    val_csv="val.csv",
+    image_size=224,
+    batch_size=32,
+    image_backend="opencv",  # Decode RGB with OpenCV (works with torchvision or albumentations)
 )
 data.setup("fit")
 
@@ -313,14 +342,45 @@ model = ImageClassifier(
     num_classes=data.num_labels,
     multi_label=True,
     threshold=0.5,
-    metrics=[MetricConfig(
-        name="accuracy", backend="torchmetrics", metric_class="MultilabelAccuracy",
-        params={"num_labels": data.num_labels}, stages=["train", "val"], prog_bar=True,
-    )],
+    metrics="default",  # Multilabel Accuracy + macro F1 across train/val/test
 )
 
 trainer = AutoTrainer(max_epochs=10)
 trainer.fit(model, datamodule=data)
+```
+
+---
+
+## Image Decoding Backends (`image_backend`)
+
+All DataModules, datasets, and `TransformConfig` accept `image_backend` (`"auto"`, `"pil"`, or `"opencv"`) so you can explicitly control how RGB images are decoded from disk, independent of your transform library:
+
+| Mode | RGB Decoder | Behavior |
+| :--- | :--- | :--- |
+| `"auto"` *(default)* | Context-dependent | `"pil"` with `transform_backend="torchvision"`, `"opencv"` with `transform_backend="albumentations"` (and `"opencv"` for detection, semantic segmentation, and instance segmentation) |
+| `"pil"` | `PIL.Image.open(...).convert("RGB")` | Works with **both** torchvision and albumentations across all 5 vision tasks |
+| `"opencv"` | `cv2.imread` + `BGR2RGB` | Works with **both** torchvision and albumentations across all 5 vision tasks |
+
+```python
+from autotimm import ImageDataModule, DetectionDataModule, TransformConfig
+
+# Decode with OpenCV while using torchvision transforms
+cls_data = ImageDataModule(
+    data_dir="./dataset",
+    transform_backend="torchvision",
+    image_backend="opencv",
+    image_size=(384, 512),  # Rectangular (height, width) supported everywhere
+)
+
+# Decode with PIL for Albumentations-based object detection
+det_data = DetectionDataModule(
+    data_dir="./coco",
+    image_backend="pil",
+    image_size=640,
+)
+
+# Or configure once in TransformConfig (inherited by DataModules when image_backend="auto")
+cfg = TransformConfig(image_size=(384, 512), image_backend="pil")
 ```
 
 ---
@@ -334,15 +394,15 @@ from autotimm.interpretation import (
     ExplanationMetrics, InteractiveVisualizer,
 )
 
-# Explain a prediction
-explainer = GradCAM(model)
-heatmap = explainer.explain(image, target_class=5)
-explainer.visualize(image, heatmap, save_path="gradcam.png")
+# Explain a prediction (context manager automatically cleans up hooks)
+with GradCAM(model) as explainer:
+    heatmap = explainer.explain(image, target_class=5)
+    explainer.visualize(image, heatmap, save_path="gradcam.png")
 
-# Quantitative evaluation
-metrics = ExplanationMetrics(model, explainer)
-deletion = metrics.deletion(image, target_class=5, steps=50)
-insertion = metrics.insertion(image, target_class=5, steps=50)
+    # Quantitative evaluation
+    metrics = ExplanationMetrics(model, explainer)
+    deletion = metrics.deletion(image, target_class=5, steps=50)
+    insertion = metrics.insertion(image, target_class=5, steps=50)
 
 # Interactive comparison
 viz = InteractiveVisualizer(model)
@@ -361,6 +421,7 @@ from autotimm import (
     ImageClassifier,
     export_to_onnx,
     export_to_torchscript,
+    load_export_metadata,
     load_onnx,
     load_torchscript,
 )
@@ -369,13 +430,17 @@ import torch
 model = ImageClassifier.load_from_checkpoint("model.ckpt", compile_model=False)
 example_input = torch.randn(1, 3, 224, 224)
 
-# TorchScript (cross-version compatible, including PyTorch 2.16+)
+# TorchScript (cross-version compatible, embeds self-describing metadata)
 export_to_torchscript(model, "model.pt", example_input=example_input)
 ts_model = load_torchscript("model.pt")
 
-# ONNX (recommended — uses dynamic_shapes automatically on modern PyTorch)
+# ONNX (uses dynamic_shapes automatically on modern PyTorch, embeds metadata)
 export_to_onnx(model, "model.onnx", example_input=example_input)
 onnx_session = load_onnx("model.onnx")
+
+# Inspect embedded task, backbone, class names, image size, and normalization stats
+meta = load_export_metadata("model.onnx")  # Also works on model.pt
+print(meta["backbone"], meta["num_classes"], meta.get("data_config"))
 ```
 
 | Format | Use Case | Runtimes |
@@ -424,7 +489,16 @@ All ignored parameters default to `None`, so `load_from_checkpoint` works withou
 # Resume training with custom metrics and loss
 model = at.ObjectDetector.load_from_checkpoint(
     "checkpoint.ckpt",
-    metrics=[at.MetricConfig(name="map", backend="torchmetrics", metric_class="MeanAveragePrecision")],
+    metrics=[
+        at.MetricConfig(
+            name="mAP",
+            backend="torchmetrics",
+            metric_class="MeanAveragePrecision",
+            params={"box_format": "xyxy", "iou_type": "bbox"},
+            stages=["val", "test"],
+            prog_bar=True,
+        )
+    ],
     cls_loss_fn="focal",
     reg_loss_fn="giou",
 )
@@ -432,7 +506,7 @@ model = at.ObjectDetector.load_from_checkpoint(
 
 </details>
 
-> **Note:** `backbone`, `num_classes`, and all other constructor arguments are saved as hyperparameters and restored automatically — no need to re-specify them.
+> **Note:** `backbone`, `num_classes`, and all other constructor arguments are saved as hyperparameters and restored automatically — no need to re-specify them. Checkpoints saved from `torch.compile`-wrapped models automatically strip `_orig_mod.` prefixes and adapt keys on load, so checkpoints transfer cleanly across compiled and uncompiled models and platforms (Linux CUDA, macOS MPS, Windows, CPU).
 
 ---
 
@@ -499,7 +573,7 @@ graph TD
 | `autotimm.export` | TorchScript and ONNX export utilities + CLIs |
 | `autotimm.training` | AutoTrainer wrapper with auto-tuning |
 | `autotimm.cli` | Command-line interface (fit/test/validate + interpretation CLI) |
-| `autotimm.callbacks` | JSON progress callback for frontend integration |
+| `autotimm.callbacks` | `GradualUnfreezeCallback` for progressive unfreezing and `JsonProgressCallback` for frontend integration |
 
 </details>
 
@@ -512,6 +586,8 @@ graph TD
 | [Documentation Home](https://noctillio-ai.github.io/AutoTimm/) | Official AutoTimm documentation website |
 | [Quick Start](https://noctillio-ai.github.io/AutoTimm/getting-started/quickstart/) | Get up and running in 5 minutes |
 | [User Guide](https://noctillio-ai.github.io/AutoTimm/user-guide/) | In-depth guides for all features |
+| [Transformers Guide](https://noctillio-ai.github.io/AutoTimm/user-guide/guides/transformer-training/) | Fine-tuning pretrained ViTs/Swin & training Vision Transformers from scratch |
+| [Metrics, Optimizers & Schedulers](https://noctillio-ai.github.io/AutoTimm/user-guide/training/optimizers-schedulers-metrics/) | Complete reference for all built-in and custom metrics, optimizers, and LR schedulers |
 | [Interpretation Guide](https://noctillio-ai.github.io/AutoTimm/user-guide/interpretation/) | Model explainability and visualization |
 | [YOLOX Guide](https://noctillio-ai.github.io/AutoTimm/user-guide/models/yolox-detector/) | Complete YOLOX implementation guide |
 | [CLI Guide](https://noctillio-ai.github.io/AutoTimm/user-guide/training/cli/) | Train from YAML configs on the command line |

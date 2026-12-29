@@ -31,8 +31,8 @@ def apply_colormap(
         >>> colored = apply_colormap(heatmap, colormap='viridis')
         >>> colored.shape  # (224, 224, 3)
     """
-    # Ensure heatmap is in [0, 1]
-    heatmap = np.clip(heatmap, 0, 1)
+    # Ensure heatmap is float32 in [0, 1]
+    heatmap = np.clip(np.asarray(heatmap, dtype=np.float32), 0.0, 1.0)
 
     # Get colormap (use new API to avoid deprecation warning)
     try:
@@ -84,11 +84,14 @@ def overlay_heatmap(
 
     # Ensure image is uint8
     if image.dtype != np.uint8:
-        image = (
-            (image * 255).astype(np.uint8)
-            if image.max() <= 1
-            else image.astype(np.uint8)
-        )
+        if (
+            np.issubdtype(image.dtype, np.floating)
+            and image.max() <= 1.0
+            and image.min() >= 0.0
+        ):
+            image = (np.clip(image, 0.0, 1.0) * 255).astype(np.uint8)
+        else:
+            image = np.clip(image, 0, 255).astype(np.uint8)
 
     # Handle grayscale images
     if image.ndim == 2 or (image.ndim == 3 and image.shape[2] == 1):
@@ -97,6 +100,9 @@ def overlay_heatmap(
     # Ensure RGB (not RGBA)
     if image.shape[2] == 4:
         image = image[:, :, :3]
+
+    # Convert heatmap to float32 before OpenCV resize / colormap
+    heatmap = np.asarray(heatmap, dtype=np.float32)
 
     # Resize heatmap to match image size if requested
     if resize_heatmap and heatmap.shape != image.shape[:2]:

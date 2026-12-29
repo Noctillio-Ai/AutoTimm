@@ -1,3 +1,10 @@
+from autotimm.data._image_io import (
+    VALID_IMAGE_BACKENDS,
+    load_image,
+    normalize_image_size,
+    resolve_image_backend,
+    validate_image_backend,
+)
 from autotimm.data.datamodule import ImageDataModule
 from autotimm.data.dataset import (
     CSVImageDataset,
@@ -37,6 +44,8 @@ from autotimm.data.transforms import (
 )
 
 __all__ = [
+    # Image IO helpers
+    "VALID_IMAGE_BACKENDS",
     # Detection data
     "COCODetectionDataset",
     "CSVDetectionDataset",
@@ -69,7 +78,11 @@ __all__ = [
     "get_train_transforms",
     "get_transforms_from_backbone",
     "list_transform_presets",
+    "load_image",
+    "normalize_image_size",
     "randaugment_train_transforms",
     "resolve_backbone_data_config",
+    "resolve_image_backend",
     "trivialaugment_train_transforms",
+    "validate_image_backend",
 ]

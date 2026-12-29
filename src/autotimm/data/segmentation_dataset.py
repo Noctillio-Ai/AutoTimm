@@ -10,7 +10,15 @@ from typing import Any
 import cv2
 import numpy as np
 import torch
+from PIL import Image
 from torch.utils.data import Dataset
+
+from autotimm.data._image_io import (
+    load_image,
+    normalize_image_size,
+    resolve_image_backend,
+    validate_image_backend,
+)
 
 
 class SemanticSegmentationDataset(Dataset):
@@ -27,11 +35,14 @@ class SemanticSegmentationDataset(Dataset):
         data_dir: Root directory of the dataset
         split: Dataset split ('train', 'val', 'test')
         format: Dataset format ('png', 'coco', 'cityscapes', 'voc', 'csv')
-        image_size: Target image size (resizes if provided)
+        image_size: Target image size as int or (height, width) tuple (resizes if provided)
         transforms: Albumentations transforms to apply
         class_mapping: Optional mapping from dataset class IDs to contiguous IDs
         ignore_index: Index to use for ignored pixels (default: 255)
         csv_path: Path to CSV file (required when format='csv')
+        image_backend: Image decoding backend ('auto', 'pil', 'opencv').
+            When 'auto', uses 'opencv' for RGB images. Masks are always loaded
+            via PIL to preserve palette indices (e.g. Pascal VOC mode='P').
     """
 
     def __init__(
@@ -39,20 +50,31 @@ class SemanticSegmentationDataset(Dataset):
         data_dir: str | Path,
         split: str = "train",
         format: str = "png",
-        image_size: int | None = None,
+        image_size: int | tuple[int, int] | None = None,
         transforms: Any = None,
         class_mapping: dict[int, int] | None = None,
         ignore_index: int = 255,
         csv_path: str | Path | None = None,
+        image_backend: str = "auto",
     ):
         self.data_dir = Path(data_dir)
         self.split = split
         self.format = format
-        self.image_size = image_size
+        if image_size is not None:
+            h, w = normalize_image_size(image_size)
+            self.image_size: int | tuple[int, int] | None = (
+                image_size if isinstance(image_size, int) else (h, w)
+            )
+        else:
+            self.image_size = None
         self.transforms = transforms
         self.class_mapping = class_mapping
         self.ignore_index = ignore_index
         self.csv_path = Path(csv_path) if csv_path else None
+        self.image_backend = validate_image_backend(image_backend)
+        self._resolved_image_backend = resolve_image_backend(
+            self.image_backend, transform_backend="albumentations"
+        )
 
         # Load dataset samples
         self.samples = self._load_samples()
@@ -211,10 +233,19 @@ class SemanticSegmentationDataset(Dataset):
         with open(self.csv_path, newline="") as f:
             reader = csv.DictReader(f)
             fieldnames = list(reader.fieldnames or [])
+            if len(fieldnames) < 2:
+                raise ValueError(
+                    f"CSV file must have at least 2 columns (image and mask), "
+                    f"got {fieldnames}"
+                )
 
-            # Determine column names
+            # Determine column names without ever selecting the same column twice
             img_col = "image_path" if "image_path" in fieldnames else fieldnames[0]
-            mask_col = "mask_path" if "mask_path" in fieldnames else fieldnames[1]
+            if "mask_path" in fieldnames:
+                mask_col = "mask_path"
+            else:
+                non_img_cols = [c for c in fieldnames if c != img_col]
+                mask_col = non_img_cols[0]
 
             for row in reader:
                 image_path = self.data_dir / row[img_col]
@@ -246,19 +277,38 @@ class SemanticSegmentationDataset(Dataset):
         sample = self.samples[idx]
 
         # Load image
-        image = cv2.imread(sample["image_path"])
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        image_path = sample["image_path"]
+        image = load_image(
+            image_path, backend=self._resolved_image_backend, as_numpy=True
+        )
 
-        # Load mask
-        if sample.get("mask_path"):
-            mask = cv2.imread(sample["mask_path"], cv2.IMREAD_GRAYSCALE)
+        # Load mask using PIL to preserve palette index values (e.g. Pascal VOC mode="P")
+        mask_path = sample.get("mask_path")
+        if mask_path:
+            if not Path(mask_path).exists():
+                raise FileNotFoundError(f"Mask file not found: {mask_path}")
+            try:
+                with Image.open(mask_path) as mask_img:
+                    mask = np.array(mask_img)
+            except Exception as exc:
+                raise RuntimeError(f"Failed to load mask: {mask_path}") from exc
+            if mask.ndim == 3:
+                # Convert RGB/RGBA masks to single-channel grayscale
+                mask = cv2.cvtColor(mask[:, :, :3], cv2.COLOR_RGB2GRAY)
         else:
-            # Create empty mask if not available
-            mask = np.full(image.shape[:2], self.ignore_index, dtype=np.uint8)
+            # Create empty mask with safe dtype to avoid uint8 overflow
+            mask_dtype = np.uint8 if 0 <= self.ignore_index <= 255 else np.int32
+            mask = np.full(image.shape[:2], self.ignore_index, dtype=mask_dtype)
 
         # Apply class mapping if provided
         if self.class_mapping is not None:
-            mask_mapped = np.full_like(mask, self.ignore_index)
+            needs_int32 = (
+                self.ignore_index < 0
+                or self.ignore_index > 255
+                or any(v < 0 or v > 255 for v in self.class_mapping.values())
+            )
+            mapped_dtype = np.int32 if needs_int32 else np.uint8
+            mask_mapped = np.full(mask.shape, self.ignore_index, dtype=mapped_dtype)
             for src_class, tgt_class in self.class_mapping.items():
                 mask_mapped[mask == src_class] = tgt_class
             mask = mask_mapped
@@ -272,6 +322,14 @@ class SemanticSegmentationDataset(Dataset):
             image = transformed["image"]
             mask = transformed["mask"]
         else:
+            if self.image_size is not None:
+                target_h, target_w = normalize_image_size(self.image_size)
+                image = cv2.resize(
+                    image, (target_w, target_h), interpolation=cv2.INTER_LINEAR
+                )
+                mask = cv2.resize(
+                    mask, (target_w, target_h), interpolation=cv2.INTER_NEAREST
+                )
             # Convert to tensors
             image = torch.from_numpy(image).permute(2, 0, 1).float() / 255.0
             mask = torch.from_numpy(mask).long()

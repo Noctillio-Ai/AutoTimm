@@ -1,41 +1,31 @@
-"""YOLOX-style object detection with timm backbones.
+"""YOLOX-style object detection with any timm backbone.
 
-This example demonstrates using a YOLOX-style detection head with any timm backbone.
-This provides the flexibility of using 1000+ timm models with YOLOX architecture.
+This example demonstrates using a YOLOX decoupled detection head with any
+timm backbone (5-stage CNNs like ``resnet50`` / ``efficientnet_b0`` or 4-stage
+models like ``convnext_tiny`` / ``swin_tiny_patch4_window7_224``).
 
-YOLOX features:
-- Decoupled head (separate classification and regression branches)
-- No centerness prediction
-- Anchor-free detection
-- Strong performance
-
-NOTE: This uses ObjectDetector with detection_arch="yolox" (timm backbone + YOLOX head).
-For official YOLOX models with CSPDarknet backbone, use YOLOXDetector instead.
-See examples/yolox_official.py for the official implementation.
+NOTE: This uses ``ObjectDetector(detection_arch="yolox")`` (timm backbone +
+YOLOX head). For official YOLOX models with pretrained CSPDarknet + YOLOXPAFPN
+weights, use ``YOLOXDetector`` — see ``examples/computer_vision/yolox_official.py``.
 
 Usage:
-    # With ResNet50 backbone
-    python examples/object_detection_yolox.py --backbone resnet50
+    # With ResNet-50 backbone
+    python examples/computer_vision/object_detection_yolox.py --backbone resnet50
 
-    # With EfficientNet backbone
-    python examples/object_detection_yolox.py --backbone efficientnet_b0
+    # With 4-stage ConvNeXt backbone
+    python examples/computer_vision/object_detection_yolox.py --backbone convnext_tiny
 
-    # Quick test
-    python examples/object_detection_yolox.py --fast-dev-run
+    # Quick smoke test
+    python examples/computer_vision/object_detection_yolox.py --fast-dev-run
 """
 
 import argparse
 
-from autotimm import (
-    AutoTrainer,
-    DetectionDataModule,
-    MetricConfig,
-    ObjectDetector,
-)
+from autotimm import AutoTrainer, DetectionDataModule, ObjectDetector
 
 
 def main():
-    parser = argparse.ArgumentParser(description="YOLOX Object Detection Example")
+    parser = argparse.ArgumentParser(description="YOLOX Object Detection with timm")
     parser.add_argument(
         "--data-dir",
         type=str,
@@ -46,7 +36,7 @@ def main():
         "--image-size",
         type=int,
         default=640,
-        help="Input image size (default: 640 for YOLOX)",
+        help="Input image size (int or (H, W) tuple supported in code)",
     )
     parser.add_argument(
         "--batch-size",
@@ -64,7 +54,7 @@ def main():
         "--backbone",
         type=str,
         default="resnet50",
-        help="Backbone architecture (e.g., resnet50, efficientnet_b0)",
+        help="timm backbone (e.g., resnet50, efficientnet_b0, convnext_tiny)",
     )
     parser.add_argument(
         "--fast-dev-run",
@@ -73,44 +63,22 @@ def main():
     )
     args = parser.parse_args()
 
-    print("=" * 70)
-    print("YOLOX Object Detection with AutoTimm")
-    print("=" * 70)
-    print(f"Backbone: {args.backbone}")
-    print("Detection Architecture: YOLOX")
-    print(f"Image Size: {args.image_size}")
-    print(f"Batch Size: {args.batch_size}")
-    print(f"Max Epochs: {args.max_epochs}")
-    print("=" * 70)
-
-    # Data Module
+    # 1. Data (image_size also accepts rectangular tuples like (384, 512))
     data = DetectionDataModule(
         data_dir=args.data_dir,
         image_size=args.image_size,
         batch_size=args.batch_size,
         num_workers=4,
+        image_backend="auto",  # Options: "auto", "pil", "opencv"
     )
 
-    # Metrics Configuration
-    metrics = [
-        MetricConfig(
-            name="mAP",
-            backend="torchmetrics",
-            metric_class="MeanAveragePrecision",
-            params={"box_format": "xyxy", "iou_type": "bbox"},
-            stages=["val", "test"],
-            prog_bar=True,
-        ),
-    ]
-
-    # YOLOX Model
-    # Note: YOLOX typically uses higher regression loss weight
+    # 2. YOLOX-head detector with any timm backbone
     model = ObjectDetector(
         backbone=args.backbone,
         num_classes=80,  # COCO has 80 classes
-        detection_arch="yolox",  # Use YOLOX architecture
-        metrics=metrics,
-        lr=1e-3,  # YOLOX uses higher LR with warmup
+        detection_arch="yolox",
+        metrics="default",  # Logs val/map, val/map_50, test/map, ...
+        lr=1e-3,
         weight_decay=5e-4,
         optimizer="adamw",
         scheduler="cosine",
@@ -119,60 +87,33 @@ def main():
         focal_alpha=0.25,
         focal_gamma=2.0,
         cls_loss_weight=1.0,
-        reg_loss_weight=5.0,  # YOLOX uses higher reg weight
+        reg_loss_weight=5.0,  # Higher regression weight for YOLOX
         score_thresh=0.01,
         nms_thresh=0.65,
         max_detections_per_image=100,
+        compile_model="auto",
     )
 
-    print("\nYOLOX Architecture Details:")
-    print("  - Decoupled head (separate cls/reg branches)")
-    print("  - SiLU activation")
-    print("  - No centerness prediction")
-    print("  - Anchor-free detection")
-    print("  - Head convs: 2 per branch")
-    print("  - Classification loss weight: 1.0")
-    print("  - Regression loss weight: 5.0 (higher for YOLOX)")
-    print()
+    print(model.summary(input_size=args.image_size)["formatted"])
 
-    # Trainer Configuration
+    # 3. Train
     trainer = AutoTrainer(
         max_epochs=args.max_epochs,
         accelerator="auto",
-        precision="16-mixed",  # Use mixed precision for faster training
-        checkpoint_monitor="val/mAP",
+        precision="16-mixed",
+        checkpoint_monitor="val/map",
         checkpoint_mode="max",
-        gradient_clip_val=None,
-        accumulate_grad_batches=1,
         fast_dev_run=args.fast_dev_run,
-        tuner_config=False,  # Disable auto-tuning for YOLOX (uses specific hyperparams)
+        tuner_config=False,  # YOLOX uses its own tuned hyperparameters
     )
 
-    print("Training Configuration:")
-    print("  - Precision: 16-mixed (faster training)")
-    print("  - Checkpoint monitor: val/mAP")
-    print("  - Auto-tuning: Disabled (YOLOX uses specific hyperparameters)")
-    print()
-
-    # Training
-    print("Starting training...")
-    print("=" * 70)
     trainer.fit(model, datamodule=data)
+    if not args.fast_dev_run:
+        trainer.test(model, datamodule=data)
 
-    # Testing
-    print("\n" + "=" * 70)
-    print("Evaluating on test set...")
-    print("=" * 70)
-    trainer.test(model, datamodule=data)
-
-    print("\n" + "=" * 70)
-    print("Training Complete!")
-    print("=" * 70)
-    print("\nNotes:")
-    print("  - YOLOX typically requires 300 epochs for convergence on COCO")
-    print("  - Uses strong data augmentation (Mosaic, MixUp)")
-    print("  - Consider using learning rate warmup for better results")
-    print("  - For official YOLOX models with CSPDarknet, see integration guide")
+    # 4. Direct raw-image inference
+    # detections = model.predict("path/to/image.jpg")
+    # print(detections[0]["boxes"], detections[0]["labels"], detections[0]["scores"])
 
 
 if __name__ == "__main__":

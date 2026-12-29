@@ -19,6 +19,14 @@ import subprocess
 import sys
 
 
+def _parse_float(val: str, default: float = 0.0) -> float:
+    """Safely parse a float string, returning *default* for ``[N/A]`` or invalid values."""
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
 def collect() -> dict:
     """Gather system metrics and return as a dict."""
     res: dict = {}
@@ -41,11 +49,11 @@ def collect() -> dict:
                         pages[key.strip()] = int(val)
             ps = int(subprocess.check_output(["sysctl", "-n", "vm.pagesize"]).strip())
             anonymous = pages.get("Anonymous pages", 0)
-            stored = pages.get("Pages stored in compressor", 0)
+            purgeable = pages.get("Pages purgeable", 0)
             wired = pages.get("Pages wired down", 0)
-            app_mem = (anonymous - stored) * ps
+            app_mem = max(0, anonymous - purgeable) * ps
+            compressed_mem = pages.get("Pages occupied by compressor", 0) * ps
             wired_mem = wired * ps
-            compressed_mem = stored * ps
             mem_used = app_mem + wired_mem + compressed_mem
             res["mem_total"] = mem_total
             res["mem_used"] = max(0, min(mem_used, mem_total))
@@ -106,7 +114,7 @@ def collect() -> dict:
                 "--query-gpu=index,name,utilization.gpu,memory.total,memory.used,temperature.gpu",
                 "--format=csv,noheader,nounits",
             ],
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.DEVNULL,
             text=True,
         )
         gpus = []
@@ -115,14 +123,18 @@ def collect() -> dict:
                 continue
             parts = [p.strip() for p in line.split(",")]
             if len(parts) >= 6:
+                try:
+                    idx = int(parts[0])
+                except ValueError:
+                    continue
                 gpus.append(
                     {
-                        "index": int(parts[0]),
+                        "index": idx,
                         "name": parts[1],
-                        "utilization": float(parts[2]) if parts[2].isdigit() else 0,
-                        "mem_total": float(parts[3]),
-                        "mem_used": float(parts[4]),
-                        "temperature": float(parts[5]) if parts[5].isdigit() else 0,
+                        "utilization": _parse_float(parts[2], 0.0),
+                        "mem_total": _parse_float(parts[3], 0.0),
+                        "mem_used": _parse_float(parts[4], 0.0),
+                        "temperature": _parse_float(parts[5], 0.0),
                     }
                 )
         res["gpus"] = gpus

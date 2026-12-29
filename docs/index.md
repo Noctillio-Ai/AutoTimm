@@ -55,22 +55,17 @@ data = at.ImageDataModule(
     num_workers=0,
 )
 
-metrics = [at.MetricConfig(
-    name="accuracy",
-    backend="torchmetrics",
-    metric_class="Accuracy",
-    params={"task": "multiclass"},
-    stages=["train", "val"],
-)]
-
 model = at.ImageClassifier(
     backbone="resnet18",
     num_classes=10,
-    metrics=metrics,
+    metrics="default",  # Accuracy + macro F1 (or pass MetricConfig list)
 )
 
 trainer = at.AutoTrainer(max_epochs=10)
 trainer.fit(model, datamodule=data)
+
+# Run inference directly on file paths, PIL Images, numpy arrays, or tensors
+probs = model.predict("cat.jpg", return_probs=True)
 ```
 
 </div>
@@ -78,7 +73,7 @@ trainer.fit(model, datamodule=data)
 </section>
 
 <section class="at-resources" aria-labelledby="resources-title"><div class="at-section-heading"><h2 id="resources-title">Room to go further.</h2><p>The essentials are connected. The choices stay yours.</p></div>
-<div class="at-resource-links"><a href="user-guide/training/training/"><strong>Refine your training</strong><span>Automatic learning rate and batch size finding, mixed precision, and distributed training.</span><span aria-hidden="true">↗</span></a><a href="user-guide/guides/logging/"><strong>Track every experiment</strong><span>Configurable metrics with TensorBoard, MLflow, W&B, and CSV logging.</span><span aria-hidden="true">↗</span></a><a href="user-guide/interpretation/"><strong>Understand predictions</strong><span>GradCAM, integrated gradients, and interactive visualizations.</span><span aria-hidden="true">↗</span></a><a href="user-guide/inference/model-export/"><strong>Put your model to work</strong><span>Export to TorchScript or ONNX and build your inference workflow.</span><span aria-hidden="true">↗</span></a></div>
+<div class="at-resource-links"><a href="user-guide/training/training/"><strong>Refine your training</strong><span>Automatic LR and batch size finding, upfront compatibility checks, mixed precision, and distributed training.</span><span aria-hidden="true">↗</span></a><a href="user-guide/guides/transformer-training/"><strong>Fine-tune &amp; train transformers</strong><span>Differential LRs (<code>backbone_lr_mult</code>), <code>layer_decay</code>, <code>warmup_epochs</code>, <code>GradualUnfreezeCallback</code>, and from-scratch ViT recipes.</span><span aria-hidden="true">↗</span></a><a href="user-guide/training/optimizers-schedulers-metrics/"><strong>Metrics, optimizers &amp; schedulers</strong><span>All PyTorch &amp; timm optimizers and schedulers, torchmetrics, plus custom classes, callables, and instances.</span><span aria-hidden="true">↗</span></a><a href="user-guide/data-loading/"><strong>Flexible data pipelines</strong><span>Explicit PIL or OpenCV image decoding, rectangular sizes, and CSV/COCO/folder loading.</span><span aria-hidden="true">↗</span></a><a href="user-guide/interpretation/"><strong>Understand predictions</strong><span>GradCAM, integrated gradients, context-managed hooks, and interactive visualizations.</span><span aria-hidden="true">↗</span></a><a href="user-guide/inference/model-export/"><strong>Put your model to work</strong><span>Self-describing TorchScript &amp; ONNX exports with embedded metadata and a unified CLI.</span><span aria-hidden="true">↗</span></a></div>
 </section>
 
 <div class="at-foundation"><p>Built on a familiar foundation</p><div><a href="https://pytorch.org/">PyTorch</a><a href="https://github.com/huggingface/pytorch-image-models">timm</a><a href="https://github.com/Lightning-AI/pytorch-lightning">Lightning</a><a href="user-guide/integration/huggingface-hub-integration/">Hugging Face</a></div></div>
