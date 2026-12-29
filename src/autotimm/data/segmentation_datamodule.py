@@ -266,9 +266,7 @@ class SegmentationDataModule(pl.LightningDataModule):
             if self.format == "csv" and self.test_csv is None:
                 can_load_test = False
             elif self.format == "voc":
-                split_file = (
-                    self.data_dir / "ImageSets" / "Segmentation" / "test.txt"
-                )
+                split_file = self.data_dir / "ImageSets" / "Segmentation" / "test.txt"
                 can_load_test = split_file.exists()
 
             if can_load_test:

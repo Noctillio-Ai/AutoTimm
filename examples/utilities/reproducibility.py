@@ -52,7 +52,9 @@ def example_1_explicit_reproducibility():
 def example_2_toggle_determinism_reset():
     """Example 2: Toggle deterministic mode on and cleanly reset it off."""
     print("\n" + "=" * 70)
-    print("Example 2: Resetting Determinism with seed_everything(..., deterministic=False)")
+    print(
+        "Example 2: Resetting Determinism with seed_everything(..., deterministic=False)"
+    )
     print("=" * 70)
 
     # Enable strict determinism
@@ -60,7 +62,9 @@ def example_2_toggle_determinism_reset():
     det_on = torch.are_deterministic_algorithms_enabled()
     print("After seed_everything(42, deterministic=True):")
     print(f"  are_deterministic_algorithms_enabled: {det_on}")
-    print(f"  cudnn.deterministic:                  {torch.backends.cudnn.deterministic}")
+    print(
+        f"  cudnn.deterministic:                  {torch.backends.cudnn.deterministic}"
+    )
     print(f"  cudnn.benchmark:                      {torch.backends.cudnn.benchmark}")
 
     # Calling seed_everything with deterministic=False explicitly resets global
@@ -69,7 +73,9 @@ def example_2_toggle_determinism_reset():
     det_off = torch.are_deterministic_algorithms_enabled()
     print("\nAfter seed_everything(42, deterministic=False):")
     print(f"  are_deterministic_algorithms_enabled: {det_off}")
-    print(f"  cudnn.deterministic:                  {torch.backends.cudnn.deterministic}")
+    print(
+        f"  cudnn.deterministic:                  {torch.backends.cudnn.deterministic}"
+    )
     print(f"  cudnn.benchmark:                      {torch.backends.cudnn.benchmark}")
 
 
@@ -94,7 +100,9 @@ def example_3_faster_non_deterministic_training():
         deterministic=False,
     )
 
-    print(f"Created {type(model).__name__} and {type(trainer).__name__} with deterministic=False")
+    print(
+        f"Created {type(model).__name__} and {type(trainer).__name__} with deterministic=False"
+    )
     print("cuDNN benchmark mode enabled for higher throughput.")
 
 
@@ -119,7 +127,9 @@ def example_4_disable_seeding():
         deterministic=False,
     )
 
-    print(f"Seeding disabled on {type(model).__name__} and {type(trainer).__name__} (seed=None).")
+    print(
+        f"Seeding disabled on {type(model).__name__} and {type(trainer).__name__} (seed=None)."
+    )
 
 
 def example_5_manual_seeding_and_inference():
@@ -184,7 +194,9 @@ def example_6_trainer_seeding_options():
         use_autotimm_seeding=True,
         tuner_config=False,
     )
-    print(f"Trainer 2 (AutoTimm seeding, deterministic='warn'): {type(trainer_at).__name__}")
+    print(
+        f"Trainer 2 (AutoTimm seeding, deterministic='warn'): {type(trainer_at).__name__}"
+    )
 
 
 def example_7_complete_research_workflow():
@@ -217,7 +229,9 @@ def example_7_complete_research_workflow():
     )
 
     print(model.summary()["formatted"])
-    print(f"\nConfigured {type(trainer).__name__} with seed={seed}, deterministic=True, precision=32.")
+    print(
+        f"\nConfigured {type(trainer).__name__} with seed={seed}, deterministic=True, precision=32."
+    )
     print("Uncomment trainer.fit(model, datamodule=data) to run training.")
 
 

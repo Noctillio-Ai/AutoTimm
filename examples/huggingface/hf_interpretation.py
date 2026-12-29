@@ -130,7 +130,9 @@ def example_3_attention_visualization_vit(out_dir: Path):
     ) as rollout:
         rollout_map = rollout(image)
         rollout_path = out_dir / "hf_vit_attention_rollout.png"
-        save_heatmap(image, rollout_map, save_path=str(rollout_path), show_original=True)
+        save_heatmap(
+            image, rollout_map, save_path=str(rollout_path), show_original=True
+        )
         print(f"AttentionRollout: shape={rollout_map.shape} -> {rollout_path}")
 
     with AttentionFlow(model, use_cuda=False) as flow:
@@ -179,9 +181,7 @@ def example_5_integrated_gradients(out_dir: Path):
     model.eval()
     image = create_sample_image()
 
-    with IntegratedGradients(
-        model, baseline="black", steps=30, use_cuda=False
-    ) as ig:
+    with IntegratedGradients(model, baseline="black", steps=30, use_cuda=False) as ig:
         heatmap = ig(image, target_class=0)
         out_path = out_dir / "hf_integrated_gradients.png"
         save_heatmap(image, heatmap, save_path=str(out_path), show_original=True)
@@ -191,7 +191,9 @@ def example_5_integrated_gradients(out_dir: Path):
 def example_6_interactive_visualization(out_dir: Path):
     """Example 6: Interactive Plotly visualization (requires plotly)."""
     if InteractiveVisualizer is None:
-        print("\nSkipping interactive visualization (install plotly: pip install plotly)")
+        print(
+            "\nSkipping interactive visualization (install plotly: pip install plotly)"
+        )
         return
 
     print("\n" + "=" * 80)

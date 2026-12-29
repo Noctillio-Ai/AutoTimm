@@ -103,9 +103,11 @@ def _is_local_path(value: str, *, allow_repo_id: bool = False) -> bool:
         return True
     if _WINDOWS_DRIVE_RE.match(value) or "\\" in value:
         return True
-    if not allow_repo_id and ("/" in value or os.sep in value) and os.path.exists(value):
-        return True
-    return False
+    return bool(
+        not allow_repo_id
+        and ("/" in value or os.sep in value)
+        and os.path.exists(value)
+    )
 
 
 def _sanitize_value(
@@ -119,13 +121,19 @@ def _sanitize_value(
         return [
             _sanitize_value(item, sensitive_keys)
             for item in value
-            if not (isinstance(item, str) and _is_local_path(item, allow_repo_id=allow_repo_id))
+            if not (
+                isinstance(item, str)
+                and _is_local_path(item, allow_repo_id=allow_repo_id)
+            )
         ]
     if isinstance(value, tuple):
         return tuple(
             _sanitize_value(item, sensitive_keys)
             for item in value
-            if not (isinstance(item, str) and _is_local_path(item, allow_repo_id=allow_repo_id))
+            if not (
+                isinstance(item, str)
+                and _is_local_path(item, allow_repo_id=allow_repo_id)
+            )
         )
     return value
 
@@ -236,9 +244,7 @@ def push(cfg: dict) -> dict:
         if not val
     ]
     if missing:
-        return {
-            "error": f"Missing required configuration key(s): {', '.join(missing)}"
-        }
+        return {"error": f"Missing required configuration key(s): {', '.join(missing)}"}
 
     try:
         from huggingface_hub import HfApi, create_repo
@@ -382,13 +388,13 @@ Trained with PyTorch Lightning + timm via AutoTimm.
         if hparams_path and os.path.isfile(hparams_path):
             _htmp_path: str | None = None
             try:
-                with open(hparams_path) as f:
+                with open(hparams_path, encoding="utf-8") as f:
                     hp = yaml.load(f, Loader=_TupleSafeLoader) or {}
                 if isinstance(hp, dict):
                     hp = _sanitize_hparams(hp, _HPARAMS_SENSITIVE_KEYS)
                     hp_serializable = _tuples_to_lists(hp)
                     with tempfile.NamedTemporaryFile(
-                        mode="w", suffix=".yaml", delete=False
+                        mode="w", suffix=".yaml", delete=False, encoding="utf-8"
                     ) as _htmp:
                         _htmp_path = _htmp.name
                         yaml.safe_dump(
@@ -419,7 +425,7 @@ Trained with PyTorch Lightning + timm via AutoTimm.
                 )
 
             with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".md", delete=False
+                mode="w", suffix=".md", delete=False, encoding="utf-8"
             ) as tmp:
                 readme_path = tmp.name
                 tmp.write(model_card)
@@ -474,9 +480,7 @@ def main() -> None:
 
     # Priority: --config flag > HF_PUSH_CFG env var > individual CLI args
     if args.config is not None or "HF_PUSH_CFG" in os.environ:
-        raw_json = (
-            args.config if args.config is not None else os.environ["HF_PUSH_CFG"]
-        )
+        raw_json = args.config if args.config is not None else os.environ["HF_PUSH_CFG"]
         try:
             cfg = json.loads(raw_json)
         except json.JSONDecodeError as e:

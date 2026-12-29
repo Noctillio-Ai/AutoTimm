@@ -7,12 +7,12 @@ production inference across multiple runtimes and platforms.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 import contextlib
 import importlib
 import inspect
 import json
 import warnings
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -242,9 +242,7 @@ def _get_detection_output_names(model: nn.Module) -> list[str]:
     if model_class_name == "YOLOXDetector":
         num_levels = len(getattr(model, "strides", range(3)))
         return [
-            f"{prefix}_l{i}"
-            for prefix in ("cls", "reg")
-            for i in range(num_levels)
+            f"{prefix}_l{i}" for prefix in ("cls", "reg") for i in range(num_levels)
         ]
 
     raw_head = getattr(model, "head", None)
@@ -840,11 +838,7 @@ def export_to_onnx(
             onnx_model = onnx.load(str(save_path))
             meta_json = json.dumps(metadata)
             existing_prop = next(
-                (
-                    p
-                    for p in onnx_model.metadata_props
-                    if p.key == _EXPORT_METADATA_KEY
-                ),
+                (p for p in onnx_model.metadata_props if p.key == _EXPORT_METADATA_KEY),
                 None,
             )
             if existing_prop is not None:

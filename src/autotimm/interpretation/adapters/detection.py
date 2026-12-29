@@ -63,9 +63,7 @@ class _DetectionGradWrapper(nn.Module):
                     labels = labels[0]
                 labels_long = labels.long().clamp(min=0)
                 max_cls = (
-                    int(labels_long.max().item()) + 1
-                    if labels_long.numel() > 0
-                    else 1
+                    int(labels_long.max().item()) + 1 if labels_long.numel() > 0 else 1
                 )
                 n_cls = max(max_cls, self._min_num_classes)
                 class_scores = torch.zeros(
@@ -83,9 +81,7 @@ class _DetectionGradWrapper(nn.Module):
             if isinstance(scores, torch.Tensor) and isinstance(labels, torch.Tensor):
                 labels_long = labels.long().clamp(min=0)
                 max_cls = (
-                    int(labels_long.max().item()) + 1
-                    if labels_long.numel() > 0
-                    else 1
+                    int(labels_long.max().item()) + 1 if labels_long.numel() > 0 else 1
                 )
                 n_cls = max(max_cls, self._min_num_classes)
                 class_scores = torch.zeros(
@@ -104,9 +100,7 @@ class _DetectionGradWrapper(nn.Module):
                 scores = dets[:, 4]
                 labels_long = dets[:, 5].long().clamp(min=0)
                 max_cls = (
-                    int(labels_long.max().item()) + 1
-                    if labels_long.numel() > 0
-                    else 1
+                    int(labels_long.max().item()) + 1 if labels_long.numel() > 0 else 1
                 )
                 n_cls = max(max_cls, self._min_num_classes)
                 class_scores = torch.zeros(

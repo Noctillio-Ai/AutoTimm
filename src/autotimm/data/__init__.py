@@ -44,6 +44,8 @@ from autotimm.data.transforms import (
 )
 
 __all__ = [
+    # Image IO helpers
+    "VALID_IMAGE_BACKENDS",
     # Detection data
     "COCODetectionDataset",
     "CSVDetectionDataset",
@@ -58,8 +60,6 @@ __all__ = [
     "MultiLabelImageDataset",
     # Transform config
     "TransformConfig",
-    # Image IO helpers
-    "VALID_IMAGE_BACKENDS",
     # Classification transforms
     "albu_default_eval_transforms",
     "albu_default_train_transforms",

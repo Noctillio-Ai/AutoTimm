@@ -92,9 +92,7 @@ def example_1_simple_ensemble():
 
     models = []
     for name, backbone in model_configs:
-        model = ImageClassifier(
-            backbone=backbone, num_classes=10, compile_model="auto"
-        )
+        model = ImageClassifier(backbone=backbone, num_classes=10, compile_model="auto")
         model.eval()
         n_params = sum(p.numel() for p in model.parameters())
         print(f"  {name:<18s}: {n_params:>10,} parameters")

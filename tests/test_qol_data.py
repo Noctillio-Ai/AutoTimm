@@ -98,7 +98,9 @@ def _create_imagefolder(root: Path, splits: tuple[str, ...] = ("train", "val")) 
     for split in splits:
         for cls_name, color in (("cat", (200, 50, 30)), ("dog", (30, 60, 210))):
             for idx in range(2):
-                _save_rgb(root / split / cls_name / f"{cls_name}_{idx}.png", color=color)
+                _save_rgb(
+                    root / split / cls_name / f"{cls_name}_{idx}.png", color=color
+                )
     return root
 
 
@@ -324,7 +326,9 @@ class TestRectangularImageSizeTransforms:
             image_size=(64, 96),
             use_timm_config=False,
         )
-        tfm = get_transforms_from_backbone("resnet18", cfg, is_train=is_train, task=task)
+        tfm = get_transforms_from_backbone(
+            "resnet18", cfg, is_train=is_train, task=task
+        )
         arr = np.zeros((80, 120, 3), dtype=np.uint8)
         if task == "detection":
             out = tfm(image=arr, bboxes=[[10, 10, 30, 30]], labels=[0])["image"]
@@ -592,7 +596,9 @@ class TestDetectionImageBackendAndSize:
             image_backend=image_backend,
         )
         assert coco_ds._resolved_image_backend == expected
-        with patch("autotimm.data.detection_dataset.load_image", wraps=load_image) as spy:
+        with patch(
+            "autotimm.data.detection_dataset.load_image", wraps=load_image
+        ) as spy:
             sample = coco_ds[0]
             assert sample["image"].shape == (3, 48, 64)
             assert sample["boxes"].shape == (1, 4)
@@ -702,7 +708,9 @@ class TestInstanceSegmentationImageBackendAndSize:
             image_backend=image_backend,
         )
         assert ds._resolved_image_backend == expected
-        with patch("autotimm.data.instance_dataset.load_image", wraps=load_image) as spy:
+        with patch(
+            "autotimm.data.instance_dataset.load_image", wraps=load_image
+        ) as spy:
             sample = ds[0]
             spy.assert_called_once()
             assert spy.call_args.kwargs["backend"] == expected
@@ -751,7 +759,9 @@ class TestInstanceSegmentationImageBackendAndSize:
             image_backend="pil",
         )
         assert ds._resolved_image_backend == "pil"
-        with patch("autotimm.data.instance_dataset.load_image", wraps=load_image) as spy:
+        with patch(
+            "autotimm.data.instance_dataset.load_image", wraps=load_image
+        ) as spy:
             sample = ds[0]
             spy.assert_called_once()
             assert spy.call_args.kwargs["backend"] == "pil"
@@ -833,7 +843,7 @@ class TestOptionalDependencyErrorMessages:
     def test_no_nonexistent_extras_in_data_package(self):
         data_dir = Path(__file__).resolve().parents[1] / "src" / "autotimm" / "data"
         for py_file in sorted(data_dir.glob("*.py")):
-            text = py_file.read_text()
+            text = py_file.read_text(encoding="utf-8")
             assert "autotimm[albumentations]" not in text, f"Found in {py_file.name}"
             assert "autotimm[segmentation]" not in text, f"Found in {py_file.name}"
 

@@ -635,7 +635,9 @@ class _DummyTrainer:
         self.estimated_stepping_batches = 10
         self.fast_dev_run = False
         self.callback_metrics = {"val/loss": torch.tensor(0.5)}
-        self.num_test_batches = num_test_batches if num_test_batches is not None else [5]
+        self.num_test_batches = (
+            num_test_batches if num_test_batches is not None else [5]
+        )
         self.datamodule = datamodule
         self.lightning_module = lightning_module
 
@@ -657,7 +659,10 @@ class TestJsonProgressRegressions:
                 "loss": float("nan"),
                 "pos_inf": float("inf"),
                 "neg_inf": float("-inf"),
-                "nested": {"t_nan": torch.tensor(float("nan")), "arr": [1.0, float("inf")]},
+                "nested": {
+                    "t_nan": torch.tensor(float("nan")),
+                    "arr": [1.0, float("inf")],
+                },
             },
             log_file=log_path,
         )
@@ -981,7 +986,9 @@ class TestInterpretCliRegressions:
                 captured["kwargs"] = kwargs
                 return nn.Linear(4, 7)
 
-        monkeypatch.setattr(interpret_cli, "_resolve_task_class", lambda name: _FakeTask)
+        monkeypatch.setattr(
+            interpret_cli, "_resolve_task_class", lambda name: _FakeTask
+        )
 
         model = interpret_cli._load_model(
             checkpoint="dummy.ckpt",

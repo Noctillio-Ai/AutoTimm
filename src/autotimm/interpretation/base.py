@@ -166,11 +166,11 @@ class BaseInterpreter(ABC):
         try:
             for part in parts:
                 module = getattr(module, part)
-        except AttributeError:
+        except AttributeError as exc:
             raise AttributeError(
                 f"Layer '{name}' not found in model. "
                 f"Available layers: {list(dict(self.model.named_modules()).keys())}"
-            )
+            ) from exc
 
         return module
 

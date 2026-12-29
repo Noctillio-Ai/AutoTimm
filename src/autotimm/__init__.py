@@ -43,6 +43,7 @@ from autotimm.core.backbone import (
 from autotimm.core.loggers import LoggerConfig, LoggerManager
 from autotimm.core.logging import logger
 from autotimm.core.metrics import LoggingConfig, MetricConfig, MetricManager
+from autotimm.core.update_check import check_for_updates
 from autotimm.core.utils import (
     count_parameters,
     list_optimizers,
@@ -183,6 +184,8 @@ __all__ = [
     # Interpretation
     "GradCAM",
     "GradCAMPlusPlus",
+    # Callbacks
+    "GradualUnfreezeCallback",
     # Tasks
     "ImageClassifier",
     "ImageDataModule",
@@ -191,8 +194,6 @@ __all__ = [
     "IntegratedGradients",
     "InteractiveVisualizer",
     "InterpretationCallback",
-    # Callbacks
-    "GradualUnfreezeCallback",
     "JsonProgressCallback",
     # Logging & Metrics
     "LoggerConfig",
@@ -277,6 +278,4 @@ __all__ = [
 
 # Tell the user (once a day at most, in a background thread) when a newer
 # release is on PyPI. Disable with AUTOTIMM_DISABLE_UPDATE_CHECK=1.
-from autotimm.core.update_check import check_for_updates  # noqa: E402
-
 check_for_updates(__version__)

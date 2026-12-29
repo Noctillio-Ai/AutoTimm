@@ -308,9 +308,7 @@ class AttentionRollout(BaseInterpreter):
                 )
 
             # Add residual connection (identity)
-            attn_matrix = attn_matrix + torch.eye(
-                num_tokens, device=attn_matrix.device
-            )
+            attn_matrix = attn_matrix + torch.eye(num_tokens, device=attn_matrix.device)
 
             # Normalize rows
             attn_matrix = attn_matrix / attn_matrix.sum(dim=-1, keepdim=True)

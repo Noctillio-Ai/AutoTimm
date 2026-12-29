@@ -84,7 +84,9 @@ def example_convenience_and_validation():
     model.eval()
 
     example_input = torch.randn(1, 3, 224, 224)
-    onnx_path = model.to_onnx("efficientnet_classifier.onnx", example_input=example_input)
+    onnx_path = model.to_onnx(
+        "efficientnet_classifier.onnx", example_input=example_input
+    )
     print(f"  Model exported to: {onnx_path}")
 
     is_valid = validate_onnx_export(

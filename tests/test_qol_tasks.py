@@ -155,7 +155,9 @@ class TestDefaultMetrics:
         assert set(model.train_metrics.keys()) == {"accuracy", "f1"}
         assert set(model.val_metrics.keys()) == {"accuracy", "f1"}
         assert set(model.test_metrics.keys()) == {"accuracy", "f1"}
-        assert model._metric_manager.get_metric_config("val", "accuracy").prog_bar is True
+        assert (
+            model._metric_manager.get_metric_config("val", "accuracy").prog_bar is True
+        )
 
         x = torch.randn(4, 3, 64, 64)
         y = torch.tensor([0, 1, 2, 3])
@@ -602,7 +604,9 @@ class TestModelSummary:
         assert model.backbone.training is False
 
         # run_forward=False must not invoke forward()
-        with patch.object(model, "forward", side_effect=AssertionError("should not run")):
+        with patch.object(
+            model, "forward", side_effect=AssertionError("should not run")
+        ):
             info_no_fwd = model.summary(run_forward=False)
         assert info_no_fwd["input_shape"] is None
         assert info_no_fwd["output_shape"] is None
@@ -677,7 +681,9 @@ class TestCompileModelErgonomics:
         mod = nn.Linear(4, 4)
 
         # compile_model=False + compile_kwargs -> warns accurately
-        with pytest.warns(UserWarning, match="compile_kwargs is ignored when compile_model=False"):
+        with pytest.warns(
+            UserWarning, match="compile_kwargs is ignored when compile_model=False"
+        ):
             res = _apply_torch_compile(
                 {"m": mod}, compile_model=False, compile_kwargs={"mode": "default"}
             )
@@ -899,7 +905,10 @@ class TestConsolidatedNormHelpers:
             YOLOXDetector,
         ):
             assert issubclass(cls, TaskUtilityMixin)
-            assert cls.on_before_optimizer_step is TaskUtilityMixin.on_before_optimizer_step
+            assert (
+                cls.on_before_optimizer_step
+                is TaskUtilityMixin.on_before_optimizer_step
+            )
             assert cls._compute_gradient_norm is TaskUtilityMixin._compute_gradient_norm
             assert cls._compute_weight_norm is TaskUtilityMixin._compute_weight_norm
             assert cls.on_fit_start is TaskUtilityMixin.on_fit_start
@@ -922,7 +931,9 @@ class TestConsolidatedNormHelpers:
         loss = clf.training_step((torch.randn(2, 3, 64, 64), torch.tensor([0, 1])), 0)
         loss.backward()
         logged = {}
-        with patch.object(clf, "log", side_effect=lambda k, v, **kw: logged.__setitem__(k, v)):
+        with patch.object(
+            clf, "log", side_effect=lambda k, v, **kw: logged.__setitem__(k, v)
+        ):
             clf.on_before_optimizer_step(None)
         assert logged["train/grad_norm"].item() > 0
         assert logged["train/weight_norm"].item() > 0
@@ -944,7 +955,9 @@ class TestConsolidatedNormHelpers:
         seg_loss = seg.training_step(batch, 0)
         seg_loss.backward()
         logged_seg = {}
-        with patch.object(seg, "log", side_effect=lambda k, v, **kw: logged_seg.__setitem__(k, v)):
+        with patch.object(
+            seg, "log", side_effect=lambda k, v, **kw: logged_seg.__setitem__(k, v)
+        ):
             seg.on_before_optimizer_step(None)
         assert logged_seg["train/grad_norm"].item() > 0
         assert logged_seg["train/weight_norm"].item() > 0

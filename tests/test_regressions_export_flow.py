@@ -183,9 +183,7 @@ def test_object_detector_yolox_onnx_export_and_validate(tmp_path):
 
     export_to_onnx(model, save_path, example_input=example_input)
     assert save_path.exists()
-    assert validate_onnx_export(
-        model, save_path, example_input, rtol=1e-4, atol=1e-4
-    )
+    assert validate_onnx_export(model, save_path, example_input, rtol=1e-4, atol=1e-4)
 
 
 def test_fcos_and_yolox_detector_output_names():
@@ -243,7 +241,9 @@ def test_unwrap_compiled_in_all_export_wrappers():
     assert _unwrap_compiled(orig_bb) is orig_bb
 
     # _ForwardWrapper
-    fwd = _ForwardWrapper(types.SimpleNamespace(backbone=compiled_bb, head=compiled_head))
+    fwd = _ForwardWrapper(
+        types.SimpleNamespace(backbone=compiled_bb, head=compiled_head)
+    )
     assert fwd.backbone is orig_bb
     assert fwd.head is orig_head
 
@@ -431,7 +431,9 @@ def test_resolve_input_size_no_double_load_and_precedence(tmp_path):
         == 512
     )
     assert get_hparams(str(hp_file), "unused.ckpt")["backbone"] == "resnet18"
-    assert build_load_overrides({"init_args": {"backbone": "resnet18", "num_classes": 5}}) == {
+    assert build_load_overrides(
+        {"init_args": {"backbone": "resnet18", "num_classes": 5}}
+    ) == {
         "backbone": "resnet18",
         "num_classes": 5,
         "compile_model": False,
@@ -451,10 +453,13 @@ def test_resolve_input_size_no_double_load_and_precedence(tmp_path):
     mock_cls.load_from_checkpoint.assert_not_called()
 
 
-@pytest.mark.parametrize("cli_module_name,export_fn_name", [
-    ("autotimm.export.export_jit", "export_checkpoint_to_torchscript"),
-    ("autotimm.export.export_onnx", "export_checkpoint_to_onnx"),
-])
+@pytest.mark.parametrize(
+    "cli_module_name,export_fn_name",
+    [
+        ("autotimm.export.export_jit", "export_checkpoint_to_torchscript"),
+        ("autotimm.export.export_onnx", "export_checkpoint_to_onnx"),
+    ],
+)
 def test_export_clis_honor_explicit_input_size_and_avoid_double_load(
     cli_module_name, export_fn_name, tmp_path, monkeypatch
 ):
@@ -769,7 +774,9 @@ def test_push_to_hub_sanitization_preserves_model_ids_and_recurses(
     # Verify uploaded checkpoint is sanitized
     sanitized_ckpt_path = tmp_path / "downloaded.ckpt"
     sanitized_ckpt_path.write_bytes(uploaded["pytorch_model.ckpt"])
-    loaded_ckpt = torch.load(sanitized_ckpt_path, map_location="cpu", weights_only=False)
+    loaded_ckpt = torch.load(
+        sanitized_ckpt_path, map_location="cpu", weights_only=False
+    )
     assert "optimizer_states" not in loaded_ckpt
     hp = loaded_ckpt["hyper_parameters"]
     assert hp["backbone"] == "hf-hub:timm/convnext_small.fb_in22k"

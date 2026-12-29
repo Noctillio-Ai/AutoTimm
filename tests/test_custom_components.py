@@ -56,7 +56,9 @@ class CustomDetectionMetric(nn.Module):
         self.scale = scale
         self.num_images = 0
 
-    def update(self, preds: list[dict[str, Any]], targets: list[dict[str, Any]]) -> None:
+    def update(
+        self, preds: list[dict[str, Any]], targets: list[dict[str, Any]]
+    ) -> None:
         self.num_images += len(preds)
 
     def compute(self) -> torch.Tensor:
@@ -69,7 +71,9 @@ class CustomDetectionMetric(nn.Module):
 class CustomSGDOptimizer(torch.optim.SGD):
     """Top-level custom Optimizer subclass with an extra tag parameter."""
 
-    def __init__(self, params, lr: float = 1e-3, weight_decay: float = 0.0, tag: str = "custom"):
+    def __init__(
+        self, params, lr: float = 1e-3, weight_decay: float = 0.0, tag: str = "custom"
+    ):
         self.tag = tag
         super().__init__(params, lr=lr, weight_decay=weight_decay, momentum=0.9)
 
@@ -94,12 +98,14 @@ class CustomNoWDOptimizer(torch.optim.Optimizer):
 class CustomDecayScheduler(torch.optim.lr_scheduler.LRScheduler):
     """Top-level custom LRScheduler subclass multiplying LR by decay**epoch."""
 
-    def __init__(self, optimizer: torch.optim.Optimizer, decay: float = 0.5, last_epoch: int = -1):
+    def __init__(
+        self, optimizer: torch.optim.Optimizer, decay: float = 0.5, last_epoch: int = -1
+    ):
         self.decay = decay
         super().__init__(optimizer, last_epoch=last_epoch)
 
     def get_lr(self) -> list[float]:
-        return [base_lr * (self.decay ** self.last_epoch) for base_lr in self.base_lrs]
+        return [base_lr * (self.decay**self.last_epoch) for base_lr in self.base_lrs]
 
 
 def _make_task(task_name: str, **overrides: Any):
@@ -145,7 +151,13 @@ ALL_TASKS = ("cls", "seg", "det", "inst", "yolox")
 
 
 class _TinyClsDataModule(pl.LightningDataModule):
-    def __init__(self, num_samples: int = 8, batch_size: int = 4, image_size: int = 32, num_classes: int = 3):
+    def __init__(
+        self,
+        num_samples: int = 8,
+        batch_size: int = 4,
+        image_size: int = 32,
+        num_classes: int = 3,
+    ):
         super().__init__()
         torch.manual_seed(0)
         self.batch_size = batch_size
@@ -454,7 +466,9 @@ class TestCustomOptimizersAllTasks:
         with pytest.raises(ValueError, match="Unknown optimizer"):
             m_bad_str.configure_optimizers()
 
-        m_bad_factory = _make_task("cls", optimizer=lambda params: "not_an_opt", scheduler=None)
+        m_bad_factory = _make_task(
+            "cls", optimizer=lambda params: "not_an_opt", scheduler=None
+        )
         with pytest.raises(TypeError, match="torch.optim.Optimizer"):
             m_bad_factory.configure_optimizers()
 
@@ -498,7 +512,9 @@ class TestCustomSchedulersAllTasks:
         m_fn = _make_task(
             task_name,
             optimizer="sgd",
-            scheduler=lambda opt: torch.optim.lr_scheduler.StepLR(opt, step_size=3, gamma=0.5),
+            scheduler=lambda opt: torch.optim.lr_scheduler.StepLR(
+                opt, step_size=3, gamma=0.5
+            ),
         )
         cfg_fn = m_fn.configure_optimizers()["lr_scheduler"]
         assert isinstance(cfg_fn["scheduler"], torch.optim.lr_scheduler.StepLR)
@@ -522,7 +538,11 @@ class TestCustomSchedulersAllTasks:
         "sched_name,sched_kwargs,expected_cls",
         [
             ("linear", {"total_iters": 10}, torch.optim.lr_scheduler.LinearLR),
-            ("polynomial", {"total_iters": 10, "power": 2.0}, torch.optim.lr_scheduler.PolynomialLR),
+            (
+                "polynomial",
+                {"total_iters": 10, "power": 2.0},
+                torch.optim.lr_scheduler.PolynomialLR,
+            ),
             (
                 "cosineannealingwarmrestarts",
                 {"T_0": 5},
@@ -535,7 +555,7 @@ class TestCustomSchedulersAllTasks:
             ),
             (
                 "lambdalr",
-                {"lr_lambda": lambda epoch: 0.9 ** epoch},
+                {"lr_lambda": lambda epoch: 0.9**epoch},
                 torch.optim.lr_scheduler.LambdaLR,
             ),
             (
@@ -653,12 +673,16 @@ class TestCustomSchedulersAllTasks:
 
         if expect_sequential:
             assert isinstance(sched, torch.optim.lr_scheduler.SequentialLR)
-            assert math.isclose(opt.param_groups[0]["lr"], lr * start_factor, rel_tol=1e-6)
+            assert math.isclose(
+                opt.param_groups[0]["lr"], lr * start_factor, rel_tol=1e-6
+            )
         else:
             # timm schedulers configure warmup natively via warmup_t / warmup_lr_init
             assert isinstance(sched, timm.scheduler.PolyLRScheduler)
             assert sched.warmup_t == 2
-            assert math.isclose(opt.param_groups[0]["lr"], lr * start_factor, rel_tol=1e-6)
+            assert math.isclose(
+                opt.param_groups[0]["lr"], lr * start_factor, rel_tol=1e-6
+            )
 
     def test_invalid_scheduler_raises(self):
         m = _make_task("cls", scheduler="nonexistent_scheduler_xyz")
@@ -676,7 +700,9 @@ class TestEndToEndFitAndCheckpointing:
         self, tmp_path
     ):
         metric_inst = CustomCountingMetric(scale=1.0)
-        dm = _TinyClsDataModule(num_samples=8, batch_size=4, image_size=32, num_classes=3)
+        dm = _TinyClsDataModule(
+            num_samples=8, batch_size=4, image_size=32, num_classes=3
+        )
 
         model = ImageClassifier(
             backbone=BackboneConfig(model_name="resnet18", pretrained=False),
@@ -738,7 +764,9 @@ class TestEndToEndFitAndCheckpointing:
         assert loaded.hparams["num_classes"] == 3
 
     def test_fit_and_checkpoint_with_direct_classes_and_timm_scheduler(self, tmp_path):
-        dm = _TinyClsDataModule(num_samples=8, batch_size=4, image_size=32, num_classes=3)
+        dm = _TinyClsDataModule(
+            num_samples=8, batch_size=4, image_size=32, num_classes=3
+        )
 
         model = ImageClassifier(
             backbone=BackboneConfig(model_name="resnet18", pretrained=False),
@@ -799,14 +827,16 @@ class TestEndToEndFitAndCheckpointing:
         )
 
     def test_checkpoint_safe_with_lambda_inside_scheduler_kwargs(self, tmp_path):
-        dm = _TinyClsDataModule(num_samples=8, batch_size=4, image_size=32, num_classes=3)
+        dm = _TinyClsDataModule(
+            num_samples=8, batch_size=4, image_size=32, num_classes=3
+        )
 
         model = ImageClassifier(
             backbone=BackboneConfig(model_name="resnet18", pretrained=False),
             num_classes=3,
             optimizer="adamw",
             scheduler="lambdalr",
-            scheduler_kwargs={"lr_lambda": lambda epoch: 0.9 ** epoch},
+            scheduler_kwargs={"lr_lambda": lambda epoch: 0.9**epoch},
             compile_model=False,
             seed=42,
             deterministic=False,

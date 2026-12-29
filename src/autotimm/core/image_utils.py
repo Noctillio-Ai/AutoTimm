@@ -105,9 +105,7 @@ def tensor_to_numpy_image(
         Contiguous ``uint8`` NumPy array of shape ``(H, W, 3)`` in RGB order.
     """
     if not isinstance(tensor, torch.Tensor):
-        raise TypeError(
-            f"Expected a torch.Tensor, got {type(tensor).__name__}."
-        )
+        raise TypeError(f"Expected a torch.Tensor, got {type(tensor).__name__}.")
 
     t = tensor.detach().cpu()
 
@@ -192,7 +190,11 @@ def to_rgb_uint8_numpy(image: ImageInput) -> np.ndarray:
                 )
             arr = arr[0]
 
-        if arr.ndim == 3 and arr.shape[0] in (1, 3, 4) and arr.shape[2] not in (1, 3, 4):
+        if (
+            arr.ndim == 3
+            and arr.shape[0] in (1, 3, 4)
+            and arr.shape[2] not in (1, 3, 4)
+        ):
             arr = np.transpose(arr, (1, 2, 0))
 
         arr_u8 = _array_to_uint8(arr)

@@ -67,7 +67,9 @@ class TestDataModuleImageSizeSync:
     def test_detection_datamodule_syncs_image_size_from_transform_config(
         self, tmp_path
     ):
-        cfg = TransformConfig(preset="default", backend="albumentations", image_size=384)
+        cfg = TransformConfig(
+            preset="default", backend="albumentations", image_size=384
+        )
         dm = DetectionDataModule(
             data_dir=tmp_path,
             transform_config=cfg,
@@ -78,7 +80,9 @@ class TestDataModuleImageSizeSync:
     def test_segmentation_datamodule_syncs_image_size_from_transform_config(
         self, tmp_path
     ):
-        cfg = TransformConfig(preset="default", backend="albumentations", image_size=384)
+        cfg = TransformConfig(
+            preset="default", backend="albumentations", image_size=384
+        )
         dm = SegmentationDataModule(
             data_dir=tmp_path,
             transform_config=cfg,
@@ -87,7 +91,9 @@ class TestDataModuleImageSizeSync:
         assert dm.image_size == 384
 
     def test_instance_datamodule_syncs_image_size_from_transform_config(self, tmp_path):
-        cfg = TransformConfig(preset="default", backend="albumentations", image_size=384)
+        cfg = TransformConfig(
+            preset="default", backend="albumentations", image_size=384
+        )
         dm = InstanceSegmentationDataModule(
             data_dir=tmp_path,
             transform_config=cfg,
@@ -516,7 +522,13 @@ class TestTaskParameterConflicts:
                 backbone=_feat_bb(),
                 num_classes=4,
                 detection_arch="yolox",
-                regress_ranges=((-1, 64), (64, 128), (128, 256), (256, 512), (512, 1e9)),
+                regress_ranges=(
+                    (-1, 64),
+                    (64, 128),
+                    (128, 256),
+                    (256, 512),
+                    (512, 1e9),
+                ),
                 compile_model=False,
                 seed=None,
                 deterministic=False,
@@ -658,9 +670,7 @@ class TestTrainerAndCompatibilityConflicts:
         )
         trainer._data_connector = SimpleNamespace(_use_distributed_sampler=True)
         # Short-circuit super().fit so we only test the warning check
-        monkeypatch.setattr(
-            AutoTrainer.__mro__[1], "fit", lambda *args, **kwargs: None
-        )
+        monkeypatch.setattr(AutoTrainer.__mro__[1], "fit", lambda *args, **kwargs: None)
 
         with pytest.warns(UserWarning, match="balanced_sampling=True"):
             trainer.fit(model, datamodule=dm)

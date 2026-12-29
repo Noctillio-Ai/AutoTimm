@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import datetime as _dt
 import getpass
+from collections.abc import Callable
 from typing import Any
 
 import pytorch_lightning as pl
@@ -353,7 +353,9 @@ class ImageClassifier(
         )
         if metrics is not None:
             configs_to_check = (
-                metrics if isinstance(metrics, list) else getattr(metrics, "_configs", [])
+                metrics
+                if isinstance(metrics, list)
+                else getattr(metrics, "_configs", [])
             )
             for mcfg in configs_to_check:
                 if getattr(mcfg, "backend", None) == "torchmetrics":
@@ -446,7 +448,9 @@ class ImageClassifier(
         metric: nn.Module, config: MetricConfig | None = None
     ) -> bool:
         """Return True if *metric* expects continuous probabilities rather than hard labels."""
-        if any(cls.__name__ in _PROBABILITY_METRIC_NAMES for cls in type(metric).__mro__):
+        if any(
+            cls.__name__ in _PROBABILITY_METRIC_NAMES for cls in type(metric).__mro__
+        ):
             return True
         if (
             config is not None
@@ -455,9 +459,7 @@ class ImageClassifier(
         ):
             return True
         top_k = getattr(metric, "top_k", None)
-        if top_k is not None and top_k > 1:
-            return True
-        return False
+        return bool(top_k is not None and top_k > 1)
 
     def _update_and_log_metrics(
         self,
@@ -725,7 +727,9 @@ class ImageClassifier(
         self.log("test/loss", loss)
 
         # Update and log all test metrics
-        self._update_and_log_metrics("test", "test", self.test_metrics, logits, preds, y)
+        self._update_and_log_metrics(
+            "test", "test", self.test_metrics, logits, preds, y
+        )
 
         return {"preds": preds.detach(), "targets": y_loss.detach()}
 

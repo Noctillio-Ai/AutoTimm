@@ -142,10 +142,9 @@ class MultiLabelImageDataModule(pl.LightningDataModule):
             self.train_transforms = train_transforms
             if is_albumentations_transform(train_transforms):
                 self.transform_backend = "albumentations"
-            elif (
-                hasattr(train_transforms, "__class__")
-                and train_transforms.__class__.__module__.startswith("torchvision")
-            ):
+            elif hasattr(
+                train_transforms, "__class__"
+            ) and train_transforms.__class__.__module__.startswith("torchvision"):
                 self.transform_backend = "torchvision"
         elif augmentation_preset is not None:
             self.train_transforms = get_train_transforms(

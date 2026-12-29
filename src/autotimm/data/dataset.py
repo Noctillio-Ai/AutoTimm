@@ -88,9 +88,7 @@ class ImageFolderCV2(Dataset):
 
     def __getitem__(self, index: int) -> tuple[Any, int]:
         path, target = self.samples[index]
-        image = load_image(
-            path, backend=self._resolved_image_backend, as_numpy=True
-        )
+        image = load_image(path, backend=self._resolved_image_backend, as_numpy=True)
 
         if self.transform is not None:
             transformed = self.transform(image=image)

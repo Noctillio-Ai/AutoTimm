@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import datetime as _dt
 import getpass
+from collections.abc import Callable
 from typing import Any
 
 import pytorch_lightning as pl
@@ -544,9 +544,7 @@ class SemanticSegmentor(
                         prog_bar=config.prog_bar,
                     )
 
-    def predict(
-        self, images: Any, return_logits: bool = False
-    ) -> torch.Tensor:
+    def predict(self, images: Any, return_logits: bool = False) -> torch.Tensor:
         """Predict segmentation masks for input images.
 
         Args:

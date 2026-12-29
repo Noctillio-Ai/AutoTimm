@@ -164,8 +164,11 @@ def _discover_backbone_groups(backbone: nn.Module) -> list[_BackboneGroup]:
 
     # Strategy 2: Flat `blocks` container (ViT, DeiT, EVA, DINOv2, BEiT, EfficientNet)
     if not groups and "blocks" in child_names:
-        blocks_mod = getattr(raw, "blocks")
-        if isinstance(blocks_mod, (nn.Sequential, nn.ModuleList)) and len(blocks_mod) > 0:
+        blocks_mod = raw.blocks
+        if (
+            isinstance(blocks_mod, (nn.Sequential, nn.ModuleList))
+            and len(blocks_mod) > 0
+        ):
             idx = child_names.index("blocks")
             leading = children[:idx]
             trailing = children[idx + 1 :]
@@ -379,29 +382,19 @@ class GradualUnfreezeCallback(pl.Callback):
     ) -> None:
         super().__init__()
         if unfreeze_epoch < 0:
-            raise ValueError(
-                f"unfreeze_epoch must be >= 0, got {unfreeze_epoch!r}."
-            )
+            raise ValueError(f"unfreeze_epoch must be >= 0, got {unfreeze_epoch!r}.")
         if blocks_per_step < 1:
-            raise ValueError(
-                f"blocks_per_step must be >= 1, got {blocks_per_step!r}."
-            )
+            raise ValueError(f"blocks_per_step must be >= 1, got {blocks_per_step!r}.")
         if unfreeze_every_n_epochs < 1:
             raise ValueError(
                 f"unfreeze_every_n_epochs must be >= 1, got {unfreeze_every_n_epochs!r}."
             )
         if backbone_lr is not None and backbone_lr <= 0:
-            raise ValueError(
-                f"backbone_lr must be > 0, got {backbone_lr!r}."
-            )
+            raise ValueError(f"backbone_lr must be > 0, got {backbone_lr!r}.")
         if backbone_lr_mult <= 0:
-            raise ValueError(
-                f"backbone_lr_mult must be > 0, got {backbone_lr_mult!r}."
-            )
+            raise ValueError(f"backbone_lr_mult must be > 0, got {backbone_lr_mult!r}.")
         if weight_decay is not None and weight_decay < 0:
-            raise ValueError(
-                f"weight_decay must be >= 0, got {weight_decay!r}."
-            )
+            raise ValueError(f"weight_decay must be >= 0, got {weight_decay!r}.")
 
         if unfreeze_all and (blocks_per_step != 2 or unfreeze_every_n_epochs != 1):
             import warnings
@@ -582,9 +575,7 @@ class GradualUnfreezeCallback(pl.Callback):
         if stage == "fit":
             self._initialize_for_module(pl_module)
 
-    def on_fit_start(
-        self, trainer: pl.Trainer, pl_module: pl.LightningModule
-    ) -> None:
+    def on_fit_start(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
         """Ensure backbone is initialized and frozen at fit start."""
         backbone = getattr(pl_module, "backbone", None)
         if backbone is None:

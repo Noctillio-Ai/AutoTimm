@@ -311,7 +311,9 @@ class TestImageUtils:
         from_np = to_rgb_pil(np.full((8, 10, 3), 0.5, dtype=np.float32))
         assert from_np.mode == "RGB" and from_np.size == (10, 8)
 
-        from_tensor = to_rgb_pil(torch.linspace(-2.0, 2.0, 3 * 8 * 10).reshape(1, 3, 8, 10))
+        from_tensor = to_rgb_pil(
+            torch.linspace(-2.0, 2.0, 3 * 8 * 10).reshape(1, 3, 8, 10)
+        )
         assert from_tensor.mode == "RGB" and from_tensor.size == (10, 8)
 
         with pytest.raises(TypeError, match="Unsupported image type"):
@@ -425,7 +427,9 @@ class TestRefactoredModulesIntegration:
             assert metrics._preprocess_image(rgba_pil).shape == (1, 3, 16, 16)
             assert metrics._preprocess_image(f255_np).shape == (1, 3, 16, 16)
 
-            bp = BatchProcessor(model, cam, batch_size=2, use_cuda=False, show_progress=False)
+            bp = BatchProcessor(
+                model, cam, batch_size=2, use_cuda=False, show_progress=False
+            )
             assert bp._preprocess_image(rgba_pil).shape == (1, 3, 16, 16)
             assert bp._preprocess_image(f255_np).shape == (1, 3, 16, 16)
 

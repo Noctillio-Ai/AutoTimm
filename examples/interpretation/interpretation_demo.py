@@ -73,7 +73,9 @@ def example_1_quick_and_high_level_api(out_dir: Path):
 
     quick_path = out_dir / "quick_explanation.png"
     res = quick_explain(model, image, save_path=quick_path)
-    print(f"quick_explain: predicted={res['predicted_class']}, layer={res['target_layer']}")
+    print(
+        f"quick_explain: predicted={res['predicted_class']}, layer={res['target_layer']}"
+    )
 
     detailed_path = out_dir / "detailed_explanation.png"
     detailed = explain_prediction(
@@ -128,17 +130,12 @@ def example_2_context_managed_gradcam_ig_smoothgrad(out_dir: Path):
     ) as sg:
         smooth_heatmap = sg(image, target_class=5)
         print(
-            f"SmoothGrad: shape={smooth_heatmap.shape}, "
-            f"std={smooth_heatmap.std():.3f}"
+            f"SmoothGrad: shape={smooth_heatmap.shape}, std={smooth_heatmap.std():.3f}"
         )
 
-    with IntegratedGradients(
-        model, baseline="black", steps=20, use_cuda=False
-    ) as ig:
+    with IntegratedGradients(model, baseline="black", steps=20, use_cuda=False) as ig:
         ig_map = ig(image, target_class=5)
-        ig.visualize_polarity(
-            ig_map, image, save_path=str(out_dir / "ig_polarity.png")
-        )
+        ig.visualize_polarity(ig_map, image, save_path=str(out_dir / "ig_polarity.png"))
         print(
             f"IntegratedGradients: shape={ig_map.shape}, "
             f"range=[{ig_map.min():.3f}, {ig_map.max():.3f}]"
@@ -262,7 +259,12 @@ def example_5_feature_visualizer_and_callbacks(out_dir: Path):
 
         all_stats = viz.compare_layers(
             image,
-            ["backbone.layer1", "backbone.layer2", "backbone.layer3", "backbone.layer4"],
+            [
+                "backbone.layer1",
+                "backbone.layer2",
+                "backbone.layer3",
+                "backbone.layer4",
+            ],
             save_path=str(out_dir / "layer_comparison.png"),
         )
         print(f"Compared {len(all_stats)} layers successfully.")
@@ -279,9 +281,7 @@ def example_5_feature_visualizer_and_callbacks(out_dir: Path):
         layer_names=["backbone.layer3", "backbone.layer4"],
         log_every_n_epochs=1,
     )
-    print(
-        f"Configured callbacks: {type(interp_cb).__name__}, {type(feat_cb).__name__}"
-    )
+    print(f"Configured callbacks: {type(interp_cb).__name__}, {type(feat_cb).__name__}")
 
 
 def example_6_batch_processor_and_cache(out_dir: Path):

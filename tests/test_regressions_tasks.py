@@ -465,7 +465,9 @@ def test_scheduler_default_intervals(task_name, scheduler, expected_interval):
     extra = (
         {"T_max": 20}
         if scheduler == "cosine"
-        else {"total_steps": 20} if scheduler == "onecycle" else None
+        else {"total_steps": 20}
+        if scheduler == "onecycle"
+        else None
     )
     model = _make_task_with_scheduler(task_name, scheduler, extra)
     cfg = model.configure_optimizers()
@@ -531,6 +533,8 @@ def test_yolox_predict_half_precision_nms(dtype):
 
 
 def test_instance_segmentor_roi_align_bfloat16_loss_and_predict():
+    import sys
+
     model = InstanceSegmentor(
         backbone=_feat_backbone("resnet18"),
         num_classes=3,
@@ -540,13 +544,48 @@ def test_instance_segmentor_roi_align_bfloat16_loss_and_predict():
         deterministic=False,
         compile_model=False,
     )
-    model.to(dtype=torch.bfloat16)
 
     # _compute_mask_loss with bfloat16 fpn_features and float32 target boxes
     fpn_features = [torch.randn(1, 256, 8, 8, dtype=torch.bfloat16)]
     target_boxes = [torch.tensor([[8.0, 8.0, 48.0, 48.0]], dtype=torch.float32)]
     target_labels = [torch.tensor([1], dtype=torch.long)]
     target_masks = [torch.ones(1, 64, 64, dtype=torch.float32)]
+
+    if sys.platform == "win32" and not torch.cuda.is_available():
+        # PyTorch 2.16 CPU bfloat16 Conv2d can raise 0xc000001d (SIGILL) on
+        # virtualized Windows CPUs without AVX-512 BF16. Exercise the exact
+        # bfloat16 roi_align + MaskLoss + predict path with pure-tensor stubs.
+        class _BF16MaskHeadStub(nn.Module):
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                assert x.dtype == torch.bfloat16
+                return x.mean(dim=(1, 2, 3), keepdim=True).expand(
+                    x.shape[0], model.num_classes, model.mask_size, model.mask_size
+                )
+
+        model.mask_head = _BF16MaskHeadStub()
+        loss = model._compute_mask_loss(
+            fpn_features, target_boxes, target_boxes, target_labels, target_masks
+        )
+        assert torch.isfinite(loss)
+
+        bf16_fpn = [torch.randn(1, 256, 8, 8, dtype=torch.bfloat16)]
+        cls_out = [torch.full((1, 3, 8, 8), 2.0, dtype=torch.bfloat16)]
+        reg_out = [torch.full((1, 4, 8, 8), 8.0, dtype=torch.bfloat16)]
+        ctr_out = [torch.full((1, 1, 8, 8), 2.0, dtype=torch.bfloat16)]
+        with (
+            patch.object(model.fpn, "forward", return_value=bf16_fpn),
+            patch.object(
+                model.detection_head,
+                "forward",
+                return_value=(cls_out, reg_out, ctr_out),
+            ),
+        ):
+            preds = model.predict(torch.randn(1, 3, 64, 64))
+        assert len(preds) == 1
+        assert preds[0]["masks"].dtype == torch.bool
+        return
+
+    model.to(dtype=torch.bfloat16)
 
     loss = model._compute_mask_loss(
         fpn_features, target_boxes, target_boxes, target_labels, target_masks
@@ -1107,7 +1146,10 @@ def test_yolox_configure_optimizers_fixes():
     m_dict_sched = YOLOXDetector(
         model_name="yolox-nano",
         num_classes=3,
-        scheduler={"class": "torch.optim.lr_scheduler.StepLR", "params": {"step_size": 4}},
+        scheduler={
+            "class": "torch.optim.lr_scheduler.StepLR",
+            "params": {"step_size": 4},
+        },
         scheduler_kwargs={"interval": "step", "frequency": 2, "gamma": 0.5},
         seed=None,
         deterministic=False,
@@ -1190,7 +1232,9 @@ def test_configure_optimizers_syncs_hparams_lr_and_private_lr(idx):
     model = _build_all_five_tasks()[idx]
 
     def _effective_base_lr(cfg: dict) -> float:
-        if "lr_scheduler" in cfg and hasattr(cfg["lr_scheduler"]["scheduler"], "base_lrs"):
+        if "lr_scheduler" in cfg and hasattr(
+            cfg["lr_scheduler"]["scheduler"], "base_lrs"
+        ):
             return cfg["lr_scheduler"]["scheduler"].base_lrs[0]
         return cfg["optimizer"].param_groups[0]["lr"]
 

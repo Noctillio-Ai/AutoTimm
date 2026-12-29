@@ -56,7 +56,7 @@ def _apply_instance_transforms(
         )
         image_out = transformed["image"]
         bboxes_out = transformed["bboxes"]
-        indices_out = [int(round(i)) for i in transformed["labels"]]
+        indices_out = [round(i) for i in transformed["labels"]]
         masks_out = transformed["masks"]
 
         surviving_labels = [int(labels[i]) for i in indices_out]

@@ -53,7 +53,9 @@ def export_for_cpp():
         print(f"  {key}: {value}")
 
     print("\nTip: You can also export a checkpoint from the CLI:")
-    print("  autotimm export-jit --checkpoint best.ckpt --output model_for_cpp.pt --input-size 224")
+    print(
+        "  autotimm export-jit --checkpoint best.ckpt --output model_for_cpp.pt --input-size 224"
+    )
 
     print("\n" + "=" * 70)
     print("C++ Deployment Code (LibTorch + OpenCV)")

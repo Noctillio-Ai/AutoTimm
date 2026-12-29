@@ -342,11 +342,11 @@ def _create_albumentations_transforms(
     try:
         import albumentations as A
         from albumentations.pytorch import ToTensorV2
-    except ImportError:
+    except ImportError as exc:
         raise ImportError(
             "Albumentations is required for this transform backend. "
             "Install with: pip install albumentations"
-        )
+        ) from exc
 
     h, w = normalize_image_size(image_size)
     cv2_interp = _get_cv2_interpolation(interpolation)
@@ -433,9 +433,7 @@ def _create_albumentations_transforms(
             resize_h = int(h / crop_pct)
             resize_w = int(w / crop_pct)
             transform_list = [
-                A.Resize(
-                    height=resize_h, width=resize_w, interpolation=cv2_interp
-                ),
+                A.Resize(height=resize_h, width=resize_w, interpolation=cv2_interp),
                 A.CenterCrop(height=h, width=w),
                 A.Normalize(mean=mean, std=std),
                 ToTensorV2(),

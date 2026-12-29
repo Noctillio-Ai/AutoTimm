@@ -421,7 +421,9 @@ class TestExportMetadata:
         example_input = torch.randn(1, 3, 64, 64)
         ts_path = tmp_path / "classifier.pt"
 
-        export_to_torchscript(model, ts_path, example_input=example_input, optimize=False)
+        export_to_torchscript(
+            model, ts_path, example_input=example_input, optimize=False
+        )
         meta = load_export_metadata(ts_path)
         assert meta["task_class"] == "ImageClassifier"
         assert meta["backbone"] == "resnet18"
@@ -436,10 +438,14 @@ class TestExportMetadata:
             assert loaded(example_input).shape == (1, 6)
 
         # TorchScript file saved without metadata returns {}
+        from autotimm.export._export import _get_jit_fn
+
         plain = _PlainLinear().eval()
-        traced = torch.jit.trace(plain, torch.randn(1, 4))
+        jit_trace = _get_jit_fn("trace", "torch.jit._trace")
+        jit_save = _get_jit_fn("save", "torch.jit._serialization")
+        traced = jit_trace(plain, torch.randn(1, 4))
         raw_ts = tmp_path / "plain.pt"
-        torch.jit.save(traced, str(raw_ts))
+        jit_save(traced, str(raw_ts))
         assert load_export_metadata(raw_ts) == {}
 
     @pytest.mark.skipif(not HAS_ONNX, reason="onnx/onnxruntime not installed")
@@ -555,16 +561,22 @@ class TestUnifiedCLIAndSharedHparams:
         assert cli_calls[0]["trainer_class"] is AutoTrainer
 
         cli_calls.clear()
-        monkeypatch.setattr(sys, "argv", ["autotimm", "validate", "--config", "cfg.yaml"])
+        monkeypatch.setattr(
+            sys, "argv", ["autotimm", "validate", "--config", "cfg.yaml"]
+        )
         _cli.main()
         assert len(cli_calls) == 1
         assert "args" not in cli_calls[0]
 
     def test_interpret_cli_reuses_export_cli_common_helpers(self, tmp_path):
         assert interpret_cli.TASK_CLASS_MAP is _export_cli_common.TASK_CLASS_MAP
-        assert interpret_cli._parse_hparams_yaml is _export_cli_common.parse_hparams_yaml
+        assert (
+            interpret_cli._parse_hparams_yaml is _export_cli_common.parse_hparams_yaml
+        )
         assert interpret_cli._get_hparams is _export_cli_common.get_hparams
-        assert interpret_cli._resolve_task_class is _export_cli_common.resolve_task_class
+        assert (
+            interpret_cli._resolve_task_class is _export_cli_common.resolve_task_class
+        )
         assert (
             interpret_cli._build_overrides_from_hparams
             is _export_cli_common.build_load_overrides
@@ -598,22 +610,31 @@ class TestPackagingAndTyping:
         py_typed = repo_root / "src" / "autotimm" / "py.typed"
         assert py_typed.is_file()
 
-        import tomllib
+        try:
+            import tomllib
+        except ModuleNotFoundError:  # Python 3.10
+            import tomli as tomllib
 
-        pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text())
+        pyproject = tomllib.loads(
+            (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        )
         pkg_data = (
-            pyproject.get("tool", {})
-            .get("setuptools", {})
-            .get("package-data", {})
+            pyproject.get("tool", {}).get("setuptools", {}).get("package-data", {})
         )
         assert "py.typed" in pkg_data.get("autotimm", [])
 
     def test_optional_all_has_no_redundant_core_dependencies(self):
         import re
-        import tomllib
+
+        try:
+            import tomllib
+        except ModuleNotFoundError:  # Python 3.10
+            import tomli as tomllib
 
         repo_root = Path(__file__).resolve().parent.parent
-        pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text())
+        pyproject = tomllib.loads(
+            (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        )
 
         def _pkg_name(spec: str) -> str:
             return re.split(r"[<>=!~;\[\s]", spec.strip(), maxsplit=1)[0].lower()

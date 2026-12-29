@@ -53,7 +53,9 @@ def create_sample_input(batch_size: int = 1) -> torch.Tensor:
 def example_1_onnx_export(out_dir: Path):
     """Example 1: Export HF Hub model to ONNX with embedded metadata & validation."""
     if not ONNX_AVAILABLE:
-        print("\nSkipping ONNX export (install: pip install onnx onnxruntime onnxscript)")
+        print(
+            "\nSkipping ONNX export (install: pip install onnx onnxruntime onnxscript)"
+        )
         return
 
     print("=" * 80)
@@ -75,10 +77,14 @@ def example_1_onnx_export(out_dir: Path):
     export_to_onnx(model, output_path, dummy_input)
 
     metadata = load_export_metadata(output_path)
-    print(f"Exported: {output_path} ({output_path.stat().st_size / 1024 / 1024:.2f} MB)")
+    print(
+        f"Exported: {output_path} ({output_path.stat().st_size / 1024 / 1024:.2f} MB)"
+    )
     print(f"Embedded metadata keys: {list(metadata.keys())}")
 
-    is_valid = validate_onnx_export(model, output_path, dummy_input, rtol=1e-4, atol=1e-4)
+    is_valid = validate_onnx_export(
+        model, output_path, dummy_input, rtol=1e-4, atol=1e-4
+    )
     print(f"Numerical validation:   {'PASSED' if is_valid else 'FAILED'}")
 
     session = load_onnx(output_path)
@@ -115,9 +121,13 @@ def example_2_torchscript_export(out_dir: Path):
     with torch.inference_mode():
         out = loaded(dummy_input)
 
-    print(f"Exported: {output_path} ({output_path.stat().st_size / 1024 / 1024:.2f} MB)")
+    print(
+        f"Exported: {output_path} ({output_path.stat().st_size / 1024 / 1024:.2f} MB)"
+    )
     print(f"Embedded metadata backbone: {metadata.get('backbone')}")
-    print(f"Validation: {'PASSED' if is_valid else 'FAILED'} | output shape={tuple(out.shape)}")
+    print(
+        f"Validation: {'PASSED' if is_valid else 'FAILED'} | output shape={tuple(out.shape)}"
+    )
 
 
 def example_3_dynamic_quantization(out_dir: Path):

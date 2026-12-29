@@ -217,9 +217,7 @@ class DetectionDataModule(pl.LightningDataModule):
         if eval_transforms is not None:
             self.eval_transforms = eval_transforms
         elif not (transform_config is not None and backbone is not None):
-            self.eval_transforms = detection_eval_transforms(
-                image_size=self.image_size
-            )
+            self.eval_transforms = detection_eval_transforms(image_size=self.image_size)
 
         self.train_dataset = None
         self.val_dataset = None
@@ -284,7 +282,11 @@ class DetectionDataModule(pl.LightningDataModule):
                     image_backend=self._resolved_image_backend,
                 )
 
-        if stage == "validate" and self.val_dataset is None and self.val_csv is not None:
+        if (
+            stage == "validate"
+            and self.val_dataset is None
+            and self.val_csv is not None
+        ):
             class_to_idx = self._resolve_csv_class_to_idx(img_dir)
             self.val_dataset = CSVDetectionDataset(
                 csv_path=self.val_csv,

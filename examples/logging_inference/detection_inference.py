@@ -380,9 +380,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         demo_path = tmp / "demo_detection.jpg"
-        Image.fromarray(
-            np.random.randint(0, 255, (480, 640, 3), dtype=np.uint8)
-        ).save(demo_path)
+        Image.fromarray(np.random.randint(0, 255, (480, 640, 3), dtype=np.uint8)).save(
+            demo_path
+        )
 
         detections = predict_single_image(model, demo_path, class_names=COCO_CLASSES)
         print(f"   Found {len(detections)} detections on synthetic image")

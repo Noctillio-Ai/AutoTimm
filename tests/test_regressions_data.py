@@ -270,9 +270,7 @@ class TestInstanceSegmentationRegressions:
         ds = CSVInstanceDataset(csv_path, image_dir=tmp_path)
         sample = ds[0]
         assert sample["boxes"].shape == (1, 4)
-        assert torch.allclose(
-            sample["boxes"][0], torch.tensor([0.0, 0.0, 64.0, 64.0])
-        )
+        assert torch.allclose(sample["boxes"][0], torch.tensor([0.0, 0.0, 64.0, 64.0]))
         assert sample["masks"].shape == (1, 64, 64)
 
     def test_coco_instance_mask_sync_and_empty_shape(self, tmp_path):
@@ -351,9 +349,7 @@ class TestInstanceSegmentationRegressions:
         sample = ds[0]
 
         assert sample["boxes"].shape == (1, 4)
-        assert torch.allclose(
-            sample["boxes"][0], torch.tensor([0.0, 10.0, 64.0, 30.0])
-        )
+        assert torch.allclose(sample["boxes"][0], torch.tensor([0.0, 10.0, 64.0, 30.0]))
         assert sample["labels"].tolist() == [1]
 
 
@@ -538,7 +534,9 @@ class TestSegmentationTransformIgnoreIndex:
         dm.setup("fit")
 
         pad_transforms = [
-            t for t in dm.train_dataset.transforms.transforms if isinstance(t, A.PadIfNeeded)
+            t
+            for t in dm.train_dataset.transforms.transforms
+            if isinstance(t, A.PadIfNeeded)
         ]
         assert pad_transforms[0].fill_mask == 42
 
@@ -616,7 +614,9 @@ class TestTimmTransformsRegressions:
     )
     def test_non_classification_torchvision_routes_to_albumentations(self, task):
         cfg = TransformConfig(backend="torchvision", image_size=64)
-        with pytest.warns(UserWarning, match="Automatically routing to the 'albumentations'"):
+        with pytest.warns(
+            UserWarning, match="Automatically routing to the 'albumentations'"
+        ):
             tfm = get_transforms_from_backbone(
                 "resnet18", cfg, is_train=False, task=task
             )
@@ -660,7 +660,9 @@ class TestTimmTransformsRegressions:
         assert affine_t.fill_mask == 123
         assert affine_t.interpolation == cv2.INTER_NEAREST
 
-    @pytest.mark.parametrize("bbox_format", ["coco", "pascal_voc", "yolo", "albumentations"])
+    @pytest.mark.parametrize(
+        "bbox_format", ["coco", "pascal_voc", "yolo", "albumentations"]
+    )
     def test_detection_datasets_adapt_to_bbox_format(self, tmp_path, bbox_format):
         # Create a 64x64 image with box [16, 16, 48, 48] (in 32x32 resized -> [8, 8, 24, 24])
         cfg = TransformConfig(
@@ -1099,9 +1101,21 @@ class TestDetectionDatasetRegressions:
     ):
         anns = [
             # Degenerate w=0 -> skipped
-            {"id": 1, "image_id": 1, "category_id": 1, "bbox": [5, 5, 0, 10], "iscrowd": 0},
+            {
+                "id": 1,
+                "image_id": 1,
+                "category_id": 1,
+                "bbox": [5, 5, 0, 10],
+                "iscrowd": 0,
+            },
             # Missing 'area' -> falls back to w*h = 20*20 = 400 >= min_bbox_area=100; clipped
-            {"id": 2, "image_id": 1, "category_id": 2, "bbox": [-10, 5, 90, 20], "iscrowd": 0},
+            {
+                "id": 2,
+                "image_id": 1,
+                "category_id": 2,
+                "bbox": [-10, 5, 90, 20],
+                "iscrowd": 0,
+            },
         ]
         img_dir, ann_path = _create_coco_detection_dir(
             tmp_path, annotations=anns, img_size=(64, 48)
@@ -1114,11 +1128,11 @@ class TestDetectionDatasetRegressions:
         assert isinstance(sample["image"], torch.Tensor)
         assert sample["image"].shape == (3, 48, 64)
         assert sample["image"].dtype == torch.float32
-        assert 0.0 <= sample["image"].min().item() <= sample["image"].max().item() <= 1.0
-        assert sample["boxes"].shape == (1, 4)
-        assert torch.allclose(
-            sample["boxes"][0], torch.tensor([0.0, 5.0, 64.0, 25.0])
+        assert (
+            0.0 <= sample["image"].min().item() <= sample["image"].max().item() <= 1.0
         )
+        assert sample["boxes"].shape == (1, 4)
+        assert torch.allclose(sample["boxes"][0], torch.tensor([0.0, 5.0, 64.0, 25.0]))
 
     def test_csv_detection_transform_none_and_validation(self, tmp_path):
         _save_rgb(tmp_path / "img.jpg", size=(64, 48))
@@ -1138,9 +1152,7 @@ class TestDetectionDatasetRegressions:
         assert sample["image"].shape == (3, 48, 64)
         assert sample["image"].dtype == torch.float32
         assert sample["boxes"].shape == (1, 4)
-        assert torch.allclose(
-            sample["boxes"][0], torch.tensor([0.0, 0.0, 64.0, 48.0])
-        )
+        assert torch.allclose(sample["boxes"][0], torch.tensor([0.0, 0.0, 64.0, 48.0]))
 
 
 # ---------------------------------------------------------------------------
@@ -1150,9 +1162,15 @@ class TestDetectionDatasetRegressions:
 
 class TestInstancePresetsAndPresetManagerRegressions:
     def test_instance_segmentation_presets_and_invalid_raises(self):
-        t_default = instance_segmentation_transforms(image_size=64, train=True, preset="default")
-        t_strong = instance_segmentation_transforms(image_size=64, train=True, preset="strong")
-        t_light = instance_segmentation_transforms(image_size=64, train=True, preset="light")
+        t_default = instance_segmentation_transforms(
+            image_size=64, train=True, preset="default"
+        )
+        t_strong = instance_segmentation_transforms(
+            image_size=64, train=True, preset="strong"
+        )
+        t_light = instance_segmentation_transforms(
+            image_size=64, train=True, preset="light"
+        )
 
         assert any(isinstance(t, A.Affine) for t in t_strong.transforms)
         assert not any(isinstance(t, A.Affine) for t in t_default.transforms)
@@ -1164,7 +1182,9 @@ class TestInstancePresetsAndPresetManagerRegressions:
         with pytest.raises(ValueError, match="Unknown augmentation_preset"):
             InstanceSegmentationDataModule(augmentation_preset="bogus")
 
-    def test_instance_datamodule_coco_val_test_no_area_keypoint_filtering(self, tmp_path):
+    def test_instance_datamodule_coco_val_test_no_area_keypoint_filtering(
+        self, tmp_path
+    ):
         pytest.importorskip("pycocotools")
         _create_coco_instance_dir(tmp_path, split="train")
         _create_coco_instance_dir(tmp_path, split="val")

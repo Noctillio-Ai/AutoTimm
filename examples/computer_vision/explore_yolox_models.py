@@ -122,9 +122,13 @@ def main():
 
     print("Quick Start with Official Pretrained Weights:")
     print("  from autotimm import YOLOXDetector")
-    print('  model = YOLOXDetector(model_name="yolox-s", num_classes=80, pretrained=True, metrics="default")')
+    print(
+        '  model = YOLOXDetector(model_name="yolox-s", num_classes=80, pretrained=True, metrics="default")'
+    )
     print('  print(model.summary()["formatted"])')
-    print("  See examples/computer_vision/yolox_official.py for a full training script.\n")
+    print(
+        "  See examples/computer_vision/yolox_official.py for a full training script.\n"
+    )
 
 
 if __name__ == "__main__":

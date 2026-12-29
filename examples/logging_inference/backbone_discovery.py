@@ -60,7 +60,9 @@ def main():
 
     # Optional: query HF Hub (requires network access and huggingface_hub)
     try:
-        hf_sample = list_hf_hub_backbones(model_name="convnext", limit=3, with_source=True)
+        hf_sample = list_hf_hub_backbones(
+            model_name="convnext", limit=3, with_source=True
+        )
         print("\nSample HF Hub ConvNeXt models:")
         for name, source in hf_sample:
             print(f"  - {name} [{source.value}]")
@@ -73,7 +75,9 @@ def main():
         print(f"  - {yolox_name}")
 
     # 4. Inspect backbone parameter counts and feature dimensions (no weight download)
-    print("\nBackbone Architecture Comparison (pretrained=False for fast local inspection):")
+    print(
+        "\nBackbone Architecture Comparison (pretrained=False for fast local inspection):"
+    )
     print(f"  {'Model':<32} {'Params (M)':>12} {'Features':>10}")
     print("  " + "-" * 56)
     for model_name in (

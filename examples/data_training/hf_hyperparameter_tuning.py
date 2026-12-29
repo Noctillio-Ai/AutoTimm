@@ -276,7 +276,9 @@ def main():
     print("=" * 80)
 
     if not OPTUNA_AVAILABLE:
-        print("\nInstall Optuna to run live trials: pip install optuna optuna-dashboard")
+        print(
+            "\nInstall Optuna to run live trials: pip install optuna optuna-dashboard"
+        )
 
     for fn in (
         example_1_basic_optuna_search,

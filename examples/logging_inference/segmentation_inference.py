@@ -340,7 +340,9 @@ def create_legend(
             fill=color,
             outline=(0, 0, 0),
         )
-        draw.text((padding + box_size + padding, y + 8), name, fill=(0, 0, 0), font=font)
+        draw.text(
+            (padding + box_size + padding, y + 8), name, fill=(0, 0, 0), font=font
+        )
 
     if output_path:
         legend.save(output_path)
@@ -372,9 +374,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         demo_path = tmp / "demo_segmentation.jpg"
-        Image.fromarray(
-            np.random.randint(0, 255, (480, 640, 3), dtype=np.uint8)
-        ).save(demo_path)
+        Image.fromarray(np.random.randint(0, 255, (480, 640, 3), dtype=np.uint8)).save(
+            demo_path
+        )
 
         # Direct upsampled class mask [1, 512, 512]
         raw_mask = model.predict(demo_path)
@@ -383,7 +385,9 @@ def main():
         # Upsampled logits [1, 19, 512, 512] when probabilities are needed
         result = predict_single_image(model, demo_path, return_probabilities=True)
         print(f"   Resized mask shape (original H, W):     {result['mask'].shape}")
-        print(f"   Probabilities shape (C, H, W):          {result['probabilities'].shape}")
+        print(
+            f"   Probabilities shape (C, H, W):          {result['probabilities'].shape}"
+        )
 
         visualize_segmentation(
             demo_path,

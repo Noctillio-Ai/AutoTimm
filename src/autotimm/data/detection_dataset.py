@@ -78,7 +78,12 @@ def _format_to_xyxy(
         return [[float(b[0]), float(b[1]), float(b[2]), float(b[3])] for b in bboxes]
     if bbox_format == "coco":
         return [
-            [float(b[0]), float(b[1]), float(b[0]) + float(b[2]), float(b[1]) + float(b[3])]
+            [
+                float(b[0]),
+                float(b[1]),
+                float(b[0]) + float(b[2]),
+                float(b[1]) + float(b[3]),
+            ]
             for b in bboxes
         ]
     if bbox_format == "albumentations":

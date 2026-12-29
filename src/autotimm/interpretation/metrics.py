@@ -112,7 +112,7 @@ class ExplanationMetrics:
         total_pixels = len(pixel_order)
 
         for step in range(1, steps + 1):
-            n_pixels = int(round(step * total_pixels / steps))
+            n_pixels = round(step * total_pixels / steps)
             pixels_to_delete = pixel_order[:n_pixels]
 
             if len(pixels_to_delete) > 0:
@@ -213,7 +213,7 @@ class ExplanationMetrics:
         total_pixels = len(pixel_order)
 
         for step in range(1, steps + 1):
-            n_pixels = int(round(step * total_pixels / steps))
+            n_pixels = round(step * total_pixels / steps)
             pixels_to_insert = pixel_order[:n_pixels]
 
             if len(pixels_to_insert) > 0:

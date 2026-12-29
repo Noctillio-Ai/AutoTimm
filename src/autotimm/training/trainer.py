@@ -145,9 +145,7 @@ def validate_compatibility(model: Any, datamodule: Any) -> None:
 class _CompatibilityCheckCallback(pl.Callback):
     """Run ``validate_compatibility`` right after ``datamodule.setup('fit')``."""
 
-    def on_fit_start(
-        self, trainer: pl.Trainer, pl_module: pl.LightningModule
-    ) -> None:
+    def on_fit_start(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
         datamodule = getattr(trainer, "datamodule", None)
         if datamodule is not None:
             validate_compatibility(pl_module, datamodule)
@@ -227,7 +225,11 @@ def _is_multi_device_or_distributed(
                 return True
         elif stripped.isdigit() and int(stripped) > 1:
             return True
-    if devices == "auto" and torch.cuda.is_available() and torch.cuda.device_count() > 1:
+    if (
+        devices == "auto"
+        and torch.cuda.is_available()
+        and torch.cuda.device_count() > 1
+    ):
         return True
     if strategy is not None and strategy != "auto":
         if isinstance(strategy, str):

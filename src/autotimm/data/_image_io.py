@@ -212,7 +212,9 @@ def sync_datamodule_image_size(
       precedence).
     """
     h, w = normalize_image_size(image_size)
-    dm_size: int | tuple[int, int] = image_size if isinstance(image_size, int) else (h, w)
+    dm_size: int | tuple[int, int] = (
+        image_size if isinstance(image_size, int) else (h, w)
+    )
     if transform_config is None:
         return dm_size, None
 

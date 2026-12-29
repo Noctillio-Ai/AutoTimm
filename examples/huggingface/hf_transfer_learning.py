@@ -96,7 +96,9 @@ def example_2_progressive_unfreezing():
         print(f"  {label:<22s} -> trainable params: {count_trainable(model):,}")
 
     model.unfreeze_backbone()
-    print(f"  {'Stage 5: All layers':<22s} -> trainable params: {count_trainable(model):,}")
+    print(
+        f"  {'Stage 5: All layers':<22s} -> trainable params: {count_trainable(model):,}"
+    )
 
 
 def get_layer_wise_lr_groups(

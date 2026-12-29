@@ -5,9 +5,9 @@ Combines CSPDarknet backbone + YOLOXPAFPN neck + YOLOX decoupled head.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import datetime as _dt
 import getpass
+from collections.abc import Callable
 from typing import Any
 
 import pytorch_lightning as pl

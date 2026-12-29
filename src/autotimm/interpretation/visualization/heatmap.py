@@ -84,7 +84,11 @@ def overlay_heatmap(
 
     # Ensure image is uint8
     if image.dtype != np.uint8:
-        if np.issubdtype(image.dtype, np.floating) and image.max() <= 1.0 and image.min() >= 0.0:
+        if (
+            np.issubdtype(image.dtype, np.floating)
+            and image.max() <= 1.0
+            and image.min() >= 0.0
+        ):
             image = (np.clip(image, 0.0, 1.0) * 255).astype(np.uint8)
         else:
             image = np.clip(image, 0, 255).astype(np.uint8)

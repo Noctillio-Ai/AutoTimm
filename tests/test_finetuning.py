@@ -298,8 +298,12 @@ class TestDifferentialLR:
         assert len(opt.param_groups) == 2
 
         lr_map = _param_lr_and_wd_map(model, opt)
-        backbone_lrs = {lr for name, (lr, _) in lr_map.items() if name.startswith("backbone.")}
-        other_lrs = {lr for name, (lr, _) in lr_map.items() if not name.startswith("backbone.")}
+        backbone_lrs = {
+            lr for name, (lr, _) in lr_map.items() if name.startswith("backbone.")
+        }
+        other_lrs = {
+            lr for name, (lr, _) in lr_map.items() if not name.startswith("backbone.")
+        }
 
         assert len(backbone_lrs) == 1
         assert len(other_lrs) == 1
@@ -340,7 +344,9 @@ class TestDifferentialLR:
         lr_map = _param_lr_and_wd_map(model, opt)
         for name, (lr, _) in lr_map.items():
             expected = 1e-4 if name.startswith("backbone.") else 1e-3
-            assert math.isclose(lr, expected, rel_tol=1e-9), f"{name}: {lr} != {expected}"
+            assert math.isclose(lr, expected, rel_tol=1e-9), (
+                f"{name}: {lr} != {expected}"
+            )
 
     @pytest.mark.parametrize("bad_mult", [0.0, -0.1, -1.0])
     def test_invalid_backbone_lr_mult_raises(self, bad_mult):
@@ -399,7 +405,7 @@ class TestLayerDecay:
         assert block_lrs[-1] < head_lr
         assert math.isclose(head_lr, base_lr, rel_tol=1e-9)
         assert math.isclose(block_lrs[-1], base_lr * decay, rel_tol=1e-9)
-        assert math.isclose(embed_lr, base_lr * (decay ** 13), rel_tol=1e-9)
+        assert math.isclose(embed_lr, base_lr * (decay**13), rel_tol=1e-9)
 
         # Verify weight_decay=0.0 for biases, 1D norms, cls_token, pos_embed; wd for 2D+ weights
         assert lr_map["backbone.cls_token"][1] == 0.0
@@ -567,7 +573,7 @@ class TestLayerDecay:
         )
         assert math.isclose(
             lr_map["backbone.conv1.weight"][0],
-            base_lr * mult * (decay ** 5),
+            base_lr * mult * (decay**5),
             rel_tol=1e-9,
         )
 
@@ -670,7 +676,9 @@ class TestLRWarmup:
             ("exponential", {"gamma": 0.8}, 4),
         ],
     )
-    def test_epoch_schedulers_with_warmup(self, sched_name, sched_kwargs, check_decay_idx):
+    def test_epoch_schedulers_with_warmup(
+        self, sched_name, sched_kwargs, check_decay_idx
+    ):
         lr = 1e-3
         start_factor = 0.05
         warmup = 3
@@ -930,8 +938,12 @@ class TestGradualUnfreezeCallback:
         class _Observer(pl.Callback):
             def on_train_epoch_start(self, trainer, pl_module):
                 self._snap = {
-                    "layer4": pl_module.backbone.layer4[0].conv1.weight.detach().clone(),
-                    "layer1": pl_module.backbone.layer1[0].conv1.weight.detach().clone(),
+                    "layer4": pl_module.backbone.layer4[0]
+                    .conv1.weight.detach()
+                    .clone(),
+                    "layer1": pl_module.backbone.layer1[0]
+                    .conv1.weight.detach()
+                    .clone(),
                     "head": pl_module.head.fc.weight.detach().clone(),
                 }
                 self._backbone_training = pl_module.backbone.training
@@ -1031,10 +1043,18 @@ class TestGradualUnfreezeCallback:
         class _StageObserver(pl.Callback):
             def on_train_epoch_start(self, trainer, pl_module):
                 self._snap = {
-                    "layer4": pl_module.backbone.layer4[0].conv1.weight.detach().clone(),
-                    "layer3": pl_module.backbone.layer3[0].conv1.weight.detach().clone(),
-                    "layer2": pl_module.backbone.layer2[0].conv1.weight.detach().clone(),
-                    "layer1": pl_module.backbone.layer1[0].conv1.weight.detach().clone(),
+                    "layer4": pl_module.backbone.layer4[0]
+                    .conv1.weight.detach()
+                    .clone(),
+                    "layer3": pl_module.backbone.layer3[0]
+                    .conv1.weight.detach()
+                    .clone(),
+                    "layer2": pl_module.backbone.layer2[0]
+                    .conv1.weight.detach()
+                    .clone(),
+                    "layer1": pl_module.backbone.layer1[0]
+                    .conv1.weight.detach()
+                    .clone(),
                 }
                 self._modes = {
                     "layer4": pl_module.backbone.layer4.training,
@@ -1150,8 +1170,12 @@ class TestGradualUnfreezeCallback:
         class _ViTObserver(pl.Callback):
             def on_train_epoch_start(self, trainer, pl_module):
                 self._b0 = pl_module.backbone.blocks[0].mlp.fc1.weight.detach().clone()
-                self._b11 = pl_module.backbone.blocks[11].mlp.fc1.weight.detach().clone()
-                self._b10 = pl_module.backbone.blocks[10].mlp.fc1.weight.detach().clone()
+                self._b11 = (
+                    pl_module.backbone.blocks[11].mlp.fc1.weight.detach().clone()
+                )
+                self._b10 = (
+                    pl_module.backbone.blocks[10].mlp.fc1.weight.detach().clone()
+                )
                 self._b0_train = pl_module.backbone.blocks[0].training
                 self._b11_train = pl_module.backbone.blocks[11].training
 

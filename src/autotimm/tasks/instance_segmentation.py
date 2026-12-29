@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import datetime as _dt
 import getpass
+from collections.abc import Callable
 from typing import Any
 
 import pytorch_lightning as pl
@@ -590,9 +590,7 @@ class InstanceSegmentor(
             )
 
         # Predict masks
-        mask_logits = self.mask_head(
-            roi_features
-        )  # [total_N, num_classes, H_m, W_m]
+        mask_logits = self.mask_head(roi_features)  # [total_N, num_classes, H_m, W_m]
 
         # Select masks for ground truth classes
         N = len(labels_batch)
@@ -615,16 +613,16 @@ class InstanceSegmentor(
         instance_idx = torch.arange(
             len(labels_batch), device=device, dtype=torch.float32
         ).unsqueeze(1)
-        mask_rois = torch.cat([instance_idx, rois[:, 1:].float()], dim=1)  # [total_N, 5]
+        mask_rois = torch.cat(
+            [instance_idx, rois[:, 1:].float()], dim=1
+        )  # [total_N, 5]
         target_masks_resized = ops.roi_align(
             target_masks_batch.unsqueeze(1).float(),  # each mask is its own "image"
             mask_rois,
             output_size=(self.mask_size, self.mask_size),
             spatial_scale=1.0,
             aligned=True,
-        ).squeeze(
-            1
-        )  # [total_N, mask_size, mask_size]
+        ).squeeze(1)  # [total_N, mask_size, mask_size]
         target_masks_resized = (target_masks_resized >= 0.5).float()
 
         # Compute mask loss

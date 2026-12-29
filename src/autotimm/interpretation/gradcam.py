@@ -87,9 +87,7 @@ class GradCAM(BaseInterpreter):
                 # Get target class
                 if target_class is None:
                     if output.ndim == 4:
-                        target_class = int(
-                            output.mean(dim=(2, 3)).argmax(dim=1).item()
-                        )
+                        target_class = int(output.mean(dim=(2, 3)).argmax(dim=1).item())
                     else:
                         target_class = int(output.argmax(dim=1).item())
 
@@ -245,9 +243,7 @@ class GradCAMPlusPlus(GradCAM):
                 # Get target class
                 if target_class is None:
                     if output.ndim == 4:
-                        target_class = int(
-                            output.mean(dim=(2, 3)).argmax(dim=1).item()
-                        )
+                        target_class = int(output.mean(dim=(2, 3)).argmax(dim=1).item())
                     else:
                         target_class = int(output.argmax(dim=1).item())
 
@@ -271,9 +267,7 @@ class GradCAMPlusPlus(GradCAM):
                 grad_2 = relu_grad.pow(2)
                 grad_3 = relu_grad.pow(3)
 
-                sum_activations = F.relu(self.activations).sum(
-                    dim=(2, 3), keepdim=True
-                )
+                sum_activations = F.relu(self.activations).sum(dim=(2, 3), keepdim=True)
 
                 alpha_num = grad_2
                 alpha_denom = 2 * grad_2 + sum_activations * grad_3

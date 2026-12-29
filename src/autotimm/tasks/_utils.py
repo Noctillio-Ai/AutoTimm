@@ -43,8 +43,7 @@ def _temporary_eval_mode(module: nn.Module):
 
 def _normalize_compiled_key(key: str) -> str:
     """Strip ``torch.compile`` ``_orig_mod.`` wrappers from a state_dict key."""
-    if key.startswith("_orig_mod."):
-        key = key[len("_orig_mod.") :]
+    key = key.removeprefix("_orig_mod.")
     return key.replace("._orig_mod.", ".")
 
 
@@ -822,17 +821,11 @@ def _validate_finetuning_args(
 ) -> None:
     """Validate fine-tuning hyperparameters upfront."""
     if backbone_lr_mult <= 0:
-        raise ValueError(
-            f"backbone_lr_mult must be > 0, got {backbone_lr_mult!r}."
-        )
+        raise ValueError(f"backbone_lr_mult must be > 0, got {backbone_lr_mult!r}.")
     if layer_decay is not None and not (0.0 < layer_decay <= 1.0):
-        raise ValueError(
-            f"layer_decay must be in (0.0, 1.0], got {layer_decay!r}."
-        )
+        raise ValueError(f"layer_decay must be in (0.0, 1.0], got {layer_decay!r}.")
     if warmup_epochs < 0:
-        raise ValueError(
-            f"warmup_epochs must be >= 0, got {warmup_epochs!r}."
-        )
+        raise ValueError(f"warmup_epochs must be >= 0, got {warmup_epochs!r}.")
     if not (0.0 < warmup_start_factor <= 1.0):
         raise ValueError(
             f"warmup_start_factor must be in (0.0, 1.0], got {warmup_start_factor!r}."
@@ -850,11 +843,7 @@ def _is_no_weight_decay(name: str, param: torch.Tensor) -> bool:
 
 def _matches_prefix(sub_name: str, prefixes: tuple[str, ...]) -> bool:
     for prefix in prefixes:
-        if (
-            sub_name == prefix
-            or sub_name.startswith(f"{prefix}.")
-            or sub_name.startswith(f"{prefix}_")
-        ):
+        if sub_name == prefix or sub_name.startswith((f"{prefix}.", f"{prefix}_")):
             return True
     return False
 
@@ -909,7 +898,7 @@ def _infer_backbone_layer_map(
         block_to_id = {pair: idx + 1 for idx, pair in enumerate(sorted_blocks)}
         # First block ID per stage (for stage-level downsample layers)
         stage_first_id: dict[int, int] = {}
-        for (s_idx, b_idx), lid in block_to_id.items():
+        for (s_idx, _b_idx), lid in block_to_id.items():
             if s_idx not in stage_first_id:
                 stage_first_id[s_idx] = lid
         num_layers = len(sorted_blocks)
@@ -1355,9 +1344,7 @@ def _sanitize_component_hparam(value: Any, default: Any = None) -> Any:
 
 
 def create_custom_metric(
-    metric_class: (
-        str | type[nn.Module] | nn.Module | Callable[..., nn.Module]
-    ),
+    metric_class: (str | type[nn.Module] | nn.Module | Callable[..., nn.Module]),
     params: dict[str, Any] | None = None,
 ) -> nn.Module:
     """Create a custom metric from a dotted path, class, callable, or ``nn.Module``.
@@ -1494,9 +1481,7 @@ def create_optimizer(
         opt_params = dict(optimizer.get("params", {}))
         merged = dict(extra_kwargs)
         merged.update(opt_params)
-        optimizer_cls = (
-            import_class(cls_ref) if isinstance(cls_ref, str) else cls_ref
-        )
+        optimizer_cls = import_class(cls_ref) if isinstance(cls_ref, str) else cls_ref
         if isinstance(optimizer_cls, type) and issubclass(
             optimizer_cls, torch.optim.Optimizer
         ):
@@ -1612,10 +1597,7 @@ def _resolve_scheduler_class(name: str) -> type | None:
     for attr_name, obj in vars(lr_mod).items():
         if attr_name.startswith("_") or not isinstance(obj, type):
             continue
-        if (
-            issubclass(obj, (base_lr_sched, plateau_cls))
-            and obj is not base_lr_sched
-        ):
+        if issubclass(obj, (base_lr_sched, plateau_cls)) and obj is not base_lr_sched:
             if attr_name.lower() == key:
                 return obj
 
@@ -1695,8 +1677,10 @@ def _apply_known_scheduler_defaults(
         elif cls_name == "PlateauLRScheduler":
             sched_kwargs.setdefault("mode", default_plateau_mode)
 
-        if warmup_epochs > 0 and "warmup_t" not in sched_kwargs and _accepts_kwarg(
-            sched_cls, "warmup_t"
+        if (
+            warmup_epochs > 0
+            and "warmup_t" not in sched_kwargs
+            and _accepts_kwarg(sched_cls, "warmup_t")
         ):
             sched_kwargs["warmup_t"] = warmup_epochs
             if _accepts_kwarg(sched_cls, "warmup_lr_init"):

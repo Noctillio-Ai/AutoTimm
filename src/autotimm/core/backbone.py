@@ -268,7 +268,7 @@ def list_hf_hub_backbones(
         return result
 
     except Exception as e:
-        raise RuntimeError(f"Failed to fetch models from Hugging Face Hub: {e}")
+        raise RuntimeError(f"Failed to fetch models from Hugging Face Hub: {e}") from e
 
 
 @dataclass

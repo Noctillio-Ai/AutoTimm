@@ -501,6 +501,7 @@ def optimize_for_inference(model: nn.Module, use_fp16: bool = False) -> nn.Modul
         warnings.warn(
             "Using FP16. Make sure to convert inputs to half precision as well.",
             UserWarning,
+            stacklevel=2,
         )
 
     # Enable cudnn benchmarking for faster convolutions

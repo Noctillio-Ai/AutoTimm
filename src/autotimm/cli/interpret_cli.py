@@ -190,8 +190,10 @@ def _run_method(
         if method_id not in {"gradcam", "gradcampp"}:
             return (
                 None,
-                f"Method '{method_id}' is not supported for detection/instance tasks "
-                "(supported: gradcam, gradcampp)",
+                (
+                    f"Method '{method_id}' is not supported for detection/instance tasks "
+                    "(supported: gradcam, gradcampp)"
+                ),
             )
         from autotimm.interpretation import explain_detection
 
@@ -209,8 +211,10 @@ def _run_method(
         if method_id not in {"gradcam", "gradcampp"}:
             return (
                 None,
-                f"Method '{method_id}' is not supported for semantic segmentation "
-                "(supported: gradcam, gradcampp)",
+                (
+                    f"Method '{method_id}' is not supported for semantic segmentation "
+                    "(supported: gradcam, gradcampp)"
+                ),
             )
         from autotimm.interpretation import explain_segmentation
 

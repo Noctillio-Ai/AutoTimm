@@ -95,9 +95,9 @@ class FPN(nn.Module):
         Returns:
             List of pyramid features [P3, P4, P5, P6, P7] with uniform channels.
         """
-        assert len(features) == len(
-            self.in_channels_list
-        ), f"Expected {len(self.in_channels_list)} features, got {len(features)}"
+        assert len(features) == len(self.in_channels_list), (
+            f"Expected {len(self.in_channels_list)} features, got {len(features)}"
+        )
 
         # Build top-down pathway
         laterals = [
@@ -309,9 +309,7 @@ class DetectionHead(nn.Module):
         cls_out = self.cls_pred(cls_feat)
         stride = self._stride(scale_idx)
         scale_idx = min(scale_idx, len(self.scales) - 1)
-        reg_out = _decode_ltrb(
-            self.scales[scale_idx](self.reg_pred(reg_feat)), stride
-        )
+        reg_out = _decode_ltrb(self.scales[scale_idx](self.reg_pred(reg_feat)), stride)
         centerness_out = self.centerness_pred(reg_feat)
 
         return cls_out, reg_out, centerness_out

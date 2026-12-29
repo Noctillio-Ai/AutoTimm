@@ -7,7 +7,14 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from autotimm.heads import ASPP, FPN, DeepLabV3PlusHead, DetectionHead, MaskHead, YOLOXHead
+from autotimm.heads import (
+    ASPP,
+    FPN,
+    DeepLabV3PlusHead,
+    DetectionHead,
+    MaskHead,
+    YOLOXHead,
+)
 from autotimm.heads._heads import _decode_ltrb
 from autotimm.losses import (
     CenternessLoss,
@@ -69,9 +76,7 @@ def test_yolox_pafpn_width_scaling_default_and_explicit_in_channels():
     assert pafpn_default.in_channels == (128, 256, 512)
     assert pafpn_default.out_channels == 128
 
-    pafpn_explicit = YOLOXPAFPN(
-        depth=0.33, width=0.50, in_channels=(128, 256, 512)
-    )
+    pafpn_explicit = YOLOXPAFPN(depth=0.33, width=0.50, in_channels=(128, 256, 512))
     assert pafpn_explicit.in_channels == (128, 256, 512)
     assert pafpn_explicit.out_channels == 128
 
@@ -151,9 +156,9 @@ def test_fcos_loss_single_normalization_for_cls_and_centerness():
     dense = torch.zeros(1, 3, 2, 2)
     dense[0, 0, 0, 0] = 1.0
     dense[0, 1, 0, 1] = 1.0
-    expected_cls = FocalLoss(alpha=0.25, gamma=2.0, reduction="sum")(
-        cls_preds[0], dense
-    ) / 2.0
+    expected_cls = (
+        FocalLoss(alpha=0.25, gamma=2.0, reduction="sum")(cls_preds[0], dense) / 2.0
+    )
     assert out["cls_loss"].item() == pytest.approx(expected_cls.item(), abs=1e-6)
 
 
@@ -244,11 +249,17 @@ def test_centerness_loss_non_contiguous_tensors():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("strides", [(8, 16, 32), (8, 16, 32, 64, 128), (4, 8, 16, 32, 64, 128)])
+@pytest.mark.parametrize(
+    "strides", [(8, 16, 32), (8, 16, 32, 64, 128), (4, 8, 16, 32, 64, 128)]
+)
 def test_detection_and_yolox_heads_scale_count_matches_strides(strides):
     """self.scales must match len(self.strides), not a hardcoded 5."""
-    det_head = DetectionHead(in_channels=32, num_classes=4, num_convs=1, num_groups=4, strides=strides)
-    yolox_head = YOLOXHead(in_channels=32, num_classes=4, num_convs=1, num_groups=4, strides=strides)
+    det_head = DetectionHead(
+        in_channels=32, num_classes=4, num_convs=1, num_groups=4, strides=strides
+    )
+    yolox_head = YOLOXHead(
+        in_channels=32, num_classes=4, num_convs=1, num_groups=4, strides=strides
+    )
     assert len(det_head.scales) == len(strides)
     assert len(yolox_head.scales) == len(strides)
 
@@ -287,7 +298,9 @@ def test_decode_ltrb_float16_does_not_overflow(stride):
 
 def test_mask_head_interpolates_when_output_differs_from_mask_size():
     """MaskHead must resize output to (mask_size, mask_size) when deconv output size differs."""
-    head = MaskHead(in_channels=16, num_classes=5, hidden_channels=16, num_convs=1, mask_size=28)
+    head = MaskHead(
+        in_channels=16, num_classes=5, hidden_channels=16, num_convs=1, mask_size=28
+    )
     # 7x7 -> deconv -> 14x14 != 28x28 => interpolated to 28x28
     out = head(torch.randn(3, 16, 7, 7))
     assert out.shape == (3, 5, 28, 28)
@@ -424,7 +437,9 @@ def test_focal_loss_pixelwise_reduction_none_shape_and_zeros():
     assert logits.grad is not None
 
 
-@pytest.mark.parametrize("target_dtype", [torch.int64, torch.uint8, torch.bool, torch.float32])
+@pytest.mark.parametrize(
+    "target_dtype", [torch.int64, torch.uint8, torch.bool, torch.float32]
+)
 def test_mask_loss_empty_and_non_float_targets(target_dtype):
     """MaskLoss must handle empty inputs without NaN and cast target_masks to pred_masks.dtype."""
     loss_fn = MaskLoss(reduction="mean")
@@ -453,7 +468,9 @@ def test_mask_loss_empty_and_non_float_targets(target_dtype):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("bad_loss", [nn.MSELoss(), lambda x, y: x, "not_a_class", 123, None])
+@pytest.mark.parametrize(
+    "bad_loss", [nn.MSELoss(), lambda x, y: x, "not_a_class", 123, None]
+)
 def test_loss_registry_rejects_non_class_with_value_error(bad_loss):
     """register_loss must raise ValueError (not TypeError) for non-class arguments."""
     registry = LossRegistry()

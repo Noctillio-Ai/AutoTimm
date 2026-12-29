@@ -89,9 +89,7 @@ class TestBaseInterpreterRegressions:
         """Tensor grad hook avoids register_full_backward_hook crash on in-place ops."""
         model = timm.create_model("resnet18", pretrained=False, num_classes=5)
         model.eval()
-        img = Image.fromarray(
-            np.random.randint(0, 256, (64, 64, 3), dtype=np.uint8)
-        )
+        img = Image.fromarray(np.random.randint(0, 256, (64, 64, 3), dtype=np.uint8))
 
         for cls in (GradCAM, GradCAMPlusPlus):
             explainer = cls(model, target_layer="layer4.1.bn2", use_cuda=False)
@@ -374,9 +372,7 @@ class TestIntegratedGradientsRegressions:
 
         attr_raw = ig.explain(x, target_class=0, normalize=False)
         err_real = ig.get_completeness_score(x, attr_raw, target_class=0)
-        err_corrupted = ig.get_completeness_score(
-            x, attr_raw + 10.0, target_class=0
-        )
+        err_corrupted = ig.get_completeness_score(x, attr_raw + 10.0, target_class=0)
 
         assert err_real < 0.2
         assert err_corrupted > err_real + 100.0
@@ -472,16 +468,12 @@ class TestDetectionAdapterRegressions:
         norm_tensor = torch.randn(1, 3, 64, 64)
 
         for det_model in (DictDetector(False), DictDetector(True), Tensor6Detector()):
-            res = explain_detection(
-                det_model, float_255_img, detection_threshold=0.5
-            )
+            res = explain_detection(det_model, float_255_img, detection_threshold=0.5)
             assert len(res["detections"]) >= 1
             assert len(res["heatmaps"]) == len(res["detections"])
             assert all(np.isfinite(h).all() for h in res["heatmaps"])
 
-            res_t = explain_detection(
-                det_model, norm_tensor, detection_threshold=0.5
-            )
+            res_t = explain_detection(det_model, norm_tensor, detection_threshold=0.5)
             assert len(res_t["detections"]) >= 1
 
         # High threshold + bbox -> empty detections should not crash
@@ -511,7 +503,9 @@ class TestDetectionAdapterRegressions:
             def predict(self, x):
                 return [
                     {
-                        "boxes": torch.tensor([[4.0, 6.0, 28.0, 26.0]], device=x.device),
+                        "boxes": torch.tensor(
+                            [[4.0, 6.0, 28.0, 26.0]], device=x.device
+                        ),
                         "scores": torch.tensor([0.9], device=x.device),
                         "labels": torch.tensor([2], device=x.device),
                     }
@@ -767,7 +761,7 @@ class TestInteractiveRegressions:
         report_path = tmp_path / "report.html"
         viz.create_report(x4d, explainer, save_path=str(report_path))
         assert call_count == 1
-        html = report_path.read_text()
+        html = report_path.read_text(encoding="utf-8")
         assert "plotly-latest.min.js" not in html
         assert "Top-2 Predictions" in html
 
